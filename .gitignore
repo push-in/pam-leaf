@@ -1,0 +1,7 @@
+/.phpunit.cache/
+/.phpunit.result.cache
+/.phpstan-cache/
+/composer.lock
+/vendor/
+/.pam-runtime/
+/.octane-suite/
