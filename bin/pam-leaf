@@ -1,0 +1,122 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/*
+ * `vendor/bin/pam-leaf start` (or `pam leaf:start`): serves the Leaf application
+ * in the current directory from PAM workers, in the foreground.
+ */
+
+$pam = getenv('PAM_BINARY');
+if (!is_string($pam) || $pam === '') {
+    $pam = 'pam';
+    foreach (explode(PATH_SEPARATOR, (string) getenv('PATH')) as $directory) {
+        if ($directory !== '' && is_file($directory.'/pam') && is_executable($directory.'/pam')) {
+            $pam = $directory.'/pam';
+            break;
+        }
+    }
+}
+
+/**
+ * @param list<string> $arguments
+ * @return array{workers: ?string, host: ?string, port: ?string, entry: ?string, pam: list<string>}
+ */
+function pam_leaf_parse(array $arguments): array
+{
+    $parsed = ['workers' => null, 'host' => null, 'port' => null, 'entry' => null, 'pam' => []];
+
+    for ($index = 0; $index < count($arguments); $index++) {
+        $argument = $arguments[$index];
+        if (!str_starts_with($argument, '--')) {
+            fwrite(STDERR, "pam-leaf: unexpected argument {$argument}\n");
+            exit(64);
+        }
+
+        [$option, $value] = str_contains($argument, '=')
+            ? explode('=', substr($argument, 2), 2)
+            : [substr($argument, 2), null];
+        if (!in_array($option, ['workers', 'host', 'port', 'entry'], true)) {
+            // a `pam start` option such as --max-requests: given to PAM unchanged, with its value
+            $parsed['pam'][] = $argument;
+            if ($value === null && isset($arguments[$index + 1]) && !str_starts_with($arguments[$index + 1], '-')) {
+                $parsed['pam'][] = $arguments[++$index];
+            }
+            continue;
+        }
+        if ($value === null) {
+            if (!isset($arguments[$index + 1])) {
+                fwrite(STDERR, "pam-leaf: --{$option} requires a value\n");
+                exit(64);
+            }
+            $value = $arguments[++$index];
+        }
+        $parsed[$option] = $value;
+    }
+
+    return $parsed;
+}
+
+/** @var list<string> $argv */
+$mode = $argv[1] ?? 'start';
+$help = array_intersect(array_slice($argv, 1), ['--help', '-h', 'help']) !== [];
+if ($help) {
+    fwrite(STDOUT, <<<'TXT'
+        Usage: vendor/bin/pam-leaf start [--workers N] [--host HOST] [--port PORT] [--entry FILE] [PAM start options]
+
+        Serves the Leaf application in the current directory from PAM workers.
+        Each worker boots the app once (default entry: index.php) and keeps it
+        in memory between requests, in Leaf's worker mode. Other options, such
+        as --max-requests, go to `pam start` unchanged.
+
+        TXT);
+    exit(0);
+}
+if ($mode !== 'start') {
+    fwrite(STDERR, "pam-leaf: expected start\n");
+    exit(64);
+}
+
+$parsed = pam_leaf_parse(array_slice($argv, 2));
+$entry = $parsed['entry'] ?? 'index.php';
+if (!is_file($entry)) {
+    fwrite(STDERR, "pam-leaf: {$entry} not found; run leaf:start from a Leaf project or pass --entry\n");
+    exit(66);
+}
+
+$port = $parsed['port'] ?? '8000';
+if (!ctype_digit($port) || (int) $port < 1 || (int) $port > 65535) {
+    fwrite(STDERR, "pam-leaf: --port must be between 1 and 65535\n");
+    exit(64);
+}
+
+$environment = getenv();
+// Leaf reads it once, while Composer loads its helpers; PAM loads the
+// project's autoloader before the worker script, so it has to be here.
+$environment['LEAF_WORKER'] = '1';
+$environment['PAM_LEAF_ENTRY'] = (string) realpath($entry);
+$environment['PAM_LEAF_HOST'] = $parsed['host'] ?? '127.0.0.1';
+$environment['PAM_LEAF_PORT'] = $port;
+
+$command = [$pam, 'start', __DIR__.'/pam-leaf-worker.php'];
+if ($parsed['workers'] !== null) {
+    $command[] = '--workers';
+    $command[] = $parsed['workers'];
+}
+$command = array_merge($command, $parsed['pam']);
+
+// Hand the terminal and the signals (Ctrl-C, a supervisor's SIGTERM) to PAM.
+if (function_exists('pcntl_exec') && str_starts_with($pam, '/')) {
+    pcntl_exec($pam, array_slice($command, 1), $environment);
+    fwrite(STDERR, "pam-leaf: cannot run {$pam}\n");
+    exit(70);
+}
+
+$process = proc_open($command, [0 => STDIN, 1 => STDOUT, 2 => STDERR], $pipes, getcwd() ?: null, $environment);
+if (!is_resource($process)) {
+    fwrite(STDERR, "pam-leaf: cannot start PAM\n");
+    exit(70);
+}
+
+exit(proc_close($process));

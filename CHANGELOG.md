@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to PAM Leaf will be documented here.
+
+## Unreleased
+
+### Added
+
+- `vendor/bin/pam-leaf start` (`pam leaf:start` in PAM projects): serves a
+  Leaf application from a foreground `pam start` cluster in Leaf's worker mode,
+  with `--workers`, `--host`, `--port` and `--entry`. Other options go to
+  `pam start` unchanged.
+- `Pam\Leaf\Worker`: boots the entry script once per worker and serves each
+  request through `App::handleWorkerRequest()` and `App::finishWorkerRequest()`.
+  Refuses to start when Leaf is not in worker mode (`LEAF_WORKER` is not
+  true) or does not have those entry points, so per-request resets such as
+  the signed-in user of `leafs/auth` are never skipped.
+- Keeps the response body in PAM's output buffer when Leaf's
+  `Response::send()` closes every buffer outside the CLI. Labels a body
+  without a `Content-Type` with PHP's `default_mimetype` and
+  `default_charset`, as PHP-FPM does.

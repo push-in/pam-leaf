@@ -1,0 +1,67 @@
+{
+    "name": "pushinbr/pam-leaf",
+    "description": "Leaf PHP bridge for the PAM runtime.",
+    "type": "library",
+    "license": "Apache-2.0",
+    "keywords": [
+        "leaf",
+        "leafphp",
+        "pam",
+        "worker",
+        "performance"
+    ],
+    "homepage": "https://pamphp.com/leaf/",
+    "support": {
+        "docs": "https://pamphp.com/leaf/",
+        "issues": "https://github.com/push-in/pam/issues",
+        "source": "https://github.com/push-in/pam-leaf"
+    },
+    "require": {
+        "php": "^8.2",
+        "leafs/http": "^5.1",
+        "leafs/leaf": "^5.2"
+    },
+    "require-dev": {
+        "phpstan/phpstan": "^2.1",
+        "phpunit/phpunit": "^11.5|^12.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Pam\\Leaf\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Pam\\Leaf\\Tests\\": "tests/"
+        }
+    },
+    "bin": [
+        "bin/pam-leaf"
+    ],
+    "extra": {
+        "pam": {
+            "commands": {
+                "leaf:start": {
+                    "script": "bin/pam-leaf",
+                    "arguments": [
+                        "start"
+                    ],
+                    "description": "Serve the Leaf application from PAM workers"
+                }
+            }
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "scripts": {
+        "analyse": "phpstan analyse --no-progress",
+        "test": "phpunit --colors=always",
+        "verify": [
+            "@analyse",
+            "@test"
+        ]
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
