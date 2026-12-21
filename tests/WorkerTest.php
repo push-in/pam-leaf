@@ -13,7 +13,7 @@ use PHPUnit\Framework\TestCase;
  * fresh process: LEAF_WORKER is a constant Leaf defines once.
  *
  * @phpstan-type Response array{status: int, headers: list<string>, body: string, levelKept: bool, error: ?string}
- * @phpstan-type Report array{reason: ?string, sapi: string, bootLeftover?: string, bootError?: string, responses?: list<Response>, deferred?: list<string>, boots?: int}
+ * @phpstan-type Report array{reason: ?string, sapi: string, bootLeftover?: string, bootError?: string, responses?: list<Response>, deferred?: list<string>, boots?: int, stdout: string, stderr: string}
  */
 final class WorkerTest extends TestCase
 {
@@ -50,6 +50,54 @@ final class WorkerTest extends TestCase
             self::assertSame('{"me":null}', $response['body']);
             self::assertNull($response['error']);
         }
+        self::assertSame('', $report['stdout']);
+    }
+
+    /**
+     * Leaf works the session cookie's Secure flag out from the request, and
+     * a worker builds the app before any request: each request has to get
+     * its own (leaf-worker-runtimes.patch).
+     */
+    public function testTheSessionCookieIsSecureOnlyOverHttps(): void
+    {
+        $report = $this->serve([
+            ['GET', '/session'],
+            ['GET', '/session', ['HTTPS' => 'on']],
+            ['GET', '/session', ['HTTPS' => 'off']],
+        ]);
+
+        foreach ([false, true, false] as $index => $secure) {
+            self::assertSame(['secure' => $secure], $this->json($report, $index));
+            $cookies = array_values(array_filter(
+                $this->response($report, $index)['headers'],
+                static fn (string $header): bool => stripos($header, 'set-cookie: '.session_name().'=') === 0,
+            ));
+            self::assertCount(1, $cookies, 'request '.$index);
+            self::assertSame($secure, stripos($cookies[0], '; secure') !== false, $cookies[0]);
+        }
+    }
+
+    /**
+     * A route that waits on a PAM async API loses pam-leaf's buffer while the
+     * request is suspended (README, "Known limitations"), and Leaf's send() then
+     * writes the body past PAM's buffers. That must be a 500 that says why,
+     * never an empty 200.
+     */
+    public function testAResponseWrittenPastPamsBuffersIsAnswered500(): void
+    {
+        $report = $this->serve([['GET', '/suspend'], ['GET', '/me']]);
+
+        $lost = $this->response($report, 0);
+        self::assertSame(500, $lost['status']);
+        self::assertStringContainsString('the response was lost', $lost['body']);
+        self::assertSame(['Content-Type: text/plain; charset=UTF-8'], $this->contentTypes($report, 0));
+        self::assertTrue($lost['levelKept']);
+        self::assertNull($lost['error']);
+        self::assertSame('{"waited":true}', $report['stdout']);
+        self::assertStringContainsString('pam-leaf: the response of GET /suspend was written past', $report['stderr']);
+
+        // the worker goes on
+        self::assertSame('{"me":null}', $this->response($report, 1)['body']);
     }
 
     public function testExitEndsTheRequestAndNotTheWorker(): void
@@ -100,6 +148,14 @@ final class WorkerTest extends TestCase
         self::assertSame(['Content-Type: text/html; charset=UTF-8'], $this->contentTypes($report, 0));
     }
 
+    public function testTheDefaultContentTypeComesFromPhpsSettings(): void
+    {
+        $report = $this->serve([['GET', '/echo-xml']]);
+
+        // no charset outside text/*, as PHP's SAPIs do
+        self::assertSame(['Content-Type: application/xml'], $this->contentTypes($report, 0));
+    }
+
     public function testAContentTypeSetByTheAppIsKept(): void
     {
         $report = $this->serve([['GET', '/me']]);
@@ -144,7 +200,7 @@ final class WorkerTest extends TestCase
     }
 
     /**
-     * @param list<array{string, string}> $requests
+     * @param list<array{0: string, 1: string, 2?: array<string, string>}> $requests
      * @param array<string, string> $environment
      * @return Report
      */
@@ -171,8 +227,14 @@ final class WorkerTest extends TestCase
 
         self::assertSame(0, proc_close($process), $errors.$output);
 
+        // the report is the last line; before it, what reached the worker's stdout
+        $split = strrpos($output, "\n");
+        self::assertNotFalse($split, $output);
+
         /** @var Report $report */
-        $report = json_decode($output, true, 512, JSON_THROW_ON_ERROR);
+        $report = json_decode(substr($output, $split + 1), true, 512, JSON_THROW_ON_ERROR);
+        $report['stdout'] = substr($output, 0, $split);
+        $report['stderr'] = $errors;
 
         return $report;
     }

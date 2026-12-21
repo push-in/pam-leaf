@@ -46,6 +46,24 @@ app()->get('/echo', static function (): void {
     echo '<p>echoed</p>';
 });
 
+app()->get('/echo-xml', static function (): void {
+    // until the worker ends: test it alone
+    ini_set('default_mimetype', 'application/xml');
+    echo '<p/>';
+});
+
+app()->get('/session', static function (): void {
+    session()->set('seen', true);
+    response()->json(['secure' => app()->config('session.cookie')['secure'] ?? null]);
+});
+
+app()->get('/suspend', static function (): void {
+    // what PAM does to the buffers above its own while a request waits on a
+    // PAM async API (a known PAM limitation, see the README): pam-leaf's buffer is gone
+    echo (string) ob_get_clean();
+    response()->json(['waited' => true]);
+});
+
 app()->get('/defer', static function (): void {
     app()->defer(static function (): void {
         Visitor::$deferred[] = (string) request()->getPath();

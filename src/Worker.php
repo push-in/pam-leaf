@@ -18,6 +18,8 @@ use Leaf\Config;
  */
 final class Worker
 {
+    private const BUFFER = self::class.'::collect';
+
     private static bool $booted = false;
 
     /**
@@ -99,17 +101,12 @@ final class Worker
             throw new \LogicException('Boot the Leaf application before handling requests.');
         }
 
-        // Leaf\Http\Response::send() flushes and closes every output buffer
-        // when PHP is not the CLI, PAM's included, which would hand the body
-        // to the worker's stdout. Whatever reaches this buffer is kept, and
-        // PAM's buffers are put back before the body is written again.
+        // Leaf\Http\Response::send() closes the output buffers outside the
+        // CLI, PAM's included, which would hand the body to the worker's
+        // stdout. It stops at the first buffer it may not flush: this one,
+        // which keeps the body until the request is over.
         $level = \ob_get_level();
-        $body = '';
-        \ob_start(static function (string $output) use (&$body): string {
-            $body .= $output;
-
-            return '';
-        });
+        \ob_start(self::BUFFER, 0, \PHP_OUTPUT_HANDLER_CLEANABLE | \PHP_OUTPUT_HANDLER_REMOVABLE);
 
         try {
             try {
@@ -120,17 +117,78 @@ final class Worker
                 App::finishWorkerRequest();
             }
         } finally {
-            while (\ob_get_level() > $level) {
-                \ob_end_flush();
-            }
+            self::respond($level);
+        }
+    }
+
+    /**
+     * Passes output through unchanged. A named handler, so that respond()
+     * finds this buffer in ob_get_status().
+     */
+    public static function collect(string $output): string
+    {
+        return $output;
+    }
+
+    private static function respond(int $level): void
+    {
+        // buffers the app left open above this one belong to its body
+        while (\ob_get_level() > $level + 1 && self::topBuffer() !== self::BUFFER && \ob_end_flush()) {
+            // flushed into the buffer below
+        }
+
+        $body = \ob_get_level() === $level + 1 && self::topBuffer() === self::BUFFER ? (string) \ob_get_clean() : '';
+
+        if (\ob_get_level() < $level) {
+            // Something closed PAM's own buffers, so the body went to the
+            // worker's stdout. The known case: the route waited on a PAM async
+            // API (Pam\Async, Pam\Http\Client), which takes this buffer away
+            // while the request is suspended, and Leaf's send() then closed
+            // the rest. Answer with an error rather than an empty 200.
             while (\ob_get_level() < $level) {
                 \ob_start();
             }
-            if ($body !== '') {
-                self::defaultContentType();
-            }
-            echo $body;
+            self::lostResponse();
+
+            return;
         }
+
+        if ($body !== '') {
+            self::defaultContentType();
+        }
+        echo $body;
+    }
+
+    private static function topBuffer(): ?string
+    {
+        $name = \ob_get_status()['name'] ?? null;
+
+        return \is_string($name) ? $name : null;
+    }
+
+    private static function server(string $name, string $default): string
+    {
+        $value = $_SERVER[$name] ?? null;
+
+        return \is_string($value) && $value !== '' ? $value : $default;
+    }
+
+    private static function lostResponse(): void
+    {
+        $request = \sprintf('%s %s', self::server('REQUEST_METHOD', 'GET'), self::server('REQUEST_URI', '/'));
+        \error_log('pam-leaf: the response of '.$request
+            .' was written past PAM\'s output buffers and is lost; it was answered with 500. '
+            .'Routes cannot wait on PAM async APIs (Pam\\Async, Pam\\Http\\Client) yet: see "Known limitations" in the pam-leaf README.');
+
+        if (\headers_sent()) {
+            return;
+        }
+
+        // Leaf sets the status with a raw "HTTP/1.1 200 OK" header, which
+        // http_response_code() cannot override
+        \header_remove();
+        \header('Content-Type: text/plain; charset=UTF-8', true, 500);
+        echo "500 Internal Server Error: the response was lost (see the worker's log).\n";
     }
 
     /**

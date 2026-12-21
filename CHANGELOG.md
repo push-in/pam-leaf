@@ -16,6 +16,9 @@ All notable changes to PAM Leaf will be documented here.
   true) or does not have those entry points, so per-request resets such as
   the signed-in user of `leafs/auth` are never skipped.
 - Keeps the response body in PAM's output buffer when Leaf's
-  `Response::send()` closes every buffer outside the CLI. Labels a body
-  without a `Content-Type` with PHP's `default_mimetype` and
-  `default_charset`, as PHP-FPM does.
+  `Response::send()` closes every buffer outside the CLI: the body waits in a
+  buffer `send()` may not flush. Labels a body without a `Content-Type` with
+  PHP's `default_mimetype` and `default_charset`, as PHP-FPM does.
+- Answers `500` and logs why when a response is written past PAM's output
+  buffers, which is what happens to a route that waits on a PAM async API
+  (see "Known limitations" in the README), instead of an empty `200`.

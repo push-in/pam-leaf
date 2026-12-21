@@ -22,6 +22,7 @@
         "leafs/leaf": "^5.2"
     },
     "require-dev": {
+        "leafs/session": "^5.2",
         "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^11.5|^12.5"
     },

@@ -12,7 +12,9 @@ pam-leaf drives Leaf through `App::handleWorkerRequest()` and `App::finishWorker
 
 Leaf 5.2.0 only runs its worker mode under FrankenPHP. PAM loads the project's Composer autoloader before the worker script. At that point Leaf decides `LEAF_WORKER` is false, so modules such as `leafs/auth` never register their per-request resets, and a signed-in user would carry over to the next request in the same worker.
 
-The tests and CI apply that patch (`tests/tools/leaf-worker-runtimes.patch`) to Leaf 5.2.0.
+The tests and CI apply that patch (`tests/tools/leaf-worker-runtimes.patch`) to Leaf 5.2.0. It also makes Leaf work out the session cookie's `Secure` flag for each request rather than once at boot.
+
+A second patch, for `leafs/session` 5.2.0 (`tests/tools/leaf-session-worker-reset.patch`), has been proposed to `leafsphp/session`. Without it, a visitor whose request calls `Session::close()` finds their session empty on every later request to the same worker. This happens under FrankenPHP too.
 
 ## Requirements
 
@@ -42,6 +44,22 @@ The command runs a foreground `pam start` cluster and stops it on `Ctrl+C` or `S
 
 Any other option goes to `pam start` unchanged, for example `--max-requests 1000` or `--admin-address 127.0.0.1:3010`. See `pam start --help`.
 
+## Production
+
+```sh
+APP_ENV=production vendor/bin/pam-leaf start --workers 4 --port 8000
+```
+
+- **Set `APP_ENV=production`.** Without it, Leaf runs in development mode with `debug` on, and its error page shows visitors the exception, file paths and the stack trace.
+- **Behind a TLS proxy, make the session cookie `Secure` yourself.** Leaf marks the cookie `Secure` when the request came over HTTPS, and only PAM's own TLS sets `HTTPS`: a request forwarded with `X-Forwarded-Proto: https` still looks like plain HTTP to Leaf. Configure it at boot, before `app()->run()`:
+
+  ```php
+  app()->config('session.cookie', ['secure' => true, 'httponly' => true, 'samesite' => 'lax']);
+  ```
+
+  With `leafs/auth` session auth, set `secure` in its `session.cookie` option too.
+- Keep `--host 127.0.0.1` (the default) behind a proxy on the same machine.
+
 ## How it works
 
 `vendor/bin/pam-leaf start` sets `LEAF_WORKER=1` and starts `pam start bin/pam-leaf-worker.php`. Leaf reads that variable once, while Composer loads its helpers. Each worker then:
@@ -60,12 +78,18 @@ The rules are the same as for Leaf under FrankenPHP:
 - **Deferred work runs before PAM writes the response, not after.** PAM sends the response once the worker's handler returns, so `app()->defer()` adds its time to the request. Keep it short, or move slow work to a queue.
 - A body echoed without a `Content-Type` gets PHP's `default_mimetype` and `default_charset` (`text/html; charset=UTF-8`), as under PHP-FPM.
 
+## Known limitations
+
+- **A route cannot wait on a PAM async API yet** (`Pam\Async\delay()`, `Pam\Http\Client`, anything that suspends the request). While the request is suspended, PAM takes away the output buffers opened by PHP code, pam-leaf's included, and Leaf's `send()` then writes the body past PAM. The response is lost. pam-leaf answers `500 Internal Server Error` and logs `pam-leaf: the response of GET /… was written past PAM's output buffers`. It never answers an empty `200`. The body itself shows up in the worker's output. Blocking calls work: `curl_exec()`, `file_get_contents()`, PDO, `usleep()`. A fix in PAM is planned: it will keep those buffers across the suspension.
+- `HEAD` requests only match routes registered for `HEAD`, as with Leaf under PHP-FPM.
+
 ## Evaluated packages
 
 | Package | Version | Licence | Decision |
 |---|---|---|---|
 | [`leafs/leaf`](https://packagist.org/packages/leafs/leaf) | 5.2.0 (16 Dec 2026) | MIT | Required. Maintained by the Leaf team. Its worker mode is FrankenPHP-only; pam-leaf needs the runtime-neutral entry points proposed upstream |
 | [`leafs/http`](https://packagist.org/packages/leafs/http) | 5.1.0 | MIT | Required at 5.1 or newer: 5.0 has no `Http\Halt`, so `exit()` and `redirect()` end the worker |
+| [`leafs/session`](https://packagist.org/packages/leafs/session) | 5.2.0 | MIT | Development only: the tests check that sessions work in a worker (Leaf team) |
 | [`leafs/eien`](https://packagist.org/packages/leafs/eien) | 5.1.2 (17 Dec 2026) | MIT | Not used. It downloads and configures FrankenPHP and has no runtime abstraction to plug PAM into |
 
 No Packagist, GitHub or npm package runs Leaf on PAM, RoadRunner or Swoole.
@@ -74,7 +98,7 @@ No Packagist, GitHub or npm package runs Leaf on PAM, RoadRunner or Swoole.
 
 ```sh
 composer install
-tests/tools/patch-leaf.sh          # until a leafs/leaf release has App::handleWorkerRequest()
+tests/tools/patch-leaf.sh          # until leafs/leaf and leafs/session releases ship the patches
 tests/tools/fetch-pam-runtime.sh   # PAM's runtime classes, for PHPStan
 composer verify                    # PHPStan and PHPUnit (the worker tests run under `pam`)
 tests/tools/e2e.sh                 # a new Leaf app served over HTTP by pam-leaf

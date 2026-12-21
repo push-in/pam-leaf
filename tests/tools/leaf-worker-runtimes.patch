@@ -1,8 +1,34 @@
 diff --git a/src/App.php b/src/App.php
-index d8e6f14..61f003d 100755
+index d8e6f14..0012cba 100755
 --- a/src/App.php
 +++ b/src/App.php
-@@ -653,6 +653,10 @@ public static function runDeferred(): void
+@@ -147,8 +147,10 @@ private function setupDefaultContainer()
+         $sessionCookie = Config::getStatic('session.cookie') ?? [];
+ 
+         if (($sessionCookie['secure'] ?? null) === null) {
+-            $sessionCookie['secure'] = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
++            $sessionCookie['secure'] = static::requestIsHttps();
+             Config::set('session.cookie', $sessionCookie);
++            // a worker builds the app before any request: work it out again for each one
++            static::$requestSessionCookie = $sessionCookie;
+         }
+ 
+         Config::singleton('request', function () {
+@@ -484,6 +486,13 @@ public static function run(?callable $callback = null)
+      */
+     protected static $requestReleases = [];
+ 
++    /**
++     * The session cookie config Leaf filled in from the request, while the app
++     * has not set its own `secure`; null once the app did.
++     * @var array|null
++     */
++    protected static $requestSessionCookie = null;
++
+     /**
+      * Seconds between clear-outs of expired sessions in a worker
+      */
+@@ -653,6 +662,10 @@ public static function runDeferred(): void
       * Serve requests from memory until the runtime asks this worker to stop.
       * Routes, middleware, config and loaded classes survive between requests;
       * anything tied to a single request is rebuilt in beginRequest().
@@ -13,7 +39,7 @@ index d8e6f14..61f003d 100755
       */
      protected static function serve(?callable $callback = null)
      {
-@@ -675,27 +679,12 @@ protected static function serve(?callable $callback = null)
+@@ -675,27 +688,12 @@ protected static function serve(?callable $callback = null)
              static::$sessionCleanup = \time() + static::SESSION_CLEANUP_EVERY;
          }
  
@@ -46,7 +72,7 @@ index d8e6f14..61f003d 100755
          };
  
          $maxRequests = (int) ($_SERVER['MAX_REQUESTS'] ?? 0);
-@@ -703,7 +692,7 @@ protected static function serve(?callable $callback = null)
+@@ -703,7 +701,7 @@ protected static function serve(?callable $callback = null)
          for ($handled = 0; !$maxRequests || $handled < $maxRequests; $handled++) {
              $keepRunning = \frankenphp_handle_request($handler);
  
@@ -55,7 +81,7 @@ index d8e6f14..61f003d 100755
  
              if (!$keepRunning) {
                  break;
-@@ -713,6 +702,46 @@ protected static function serve(?callable $callback = null)
+@@ -713,6 +711,46 @@ protected static function serve(?callable $callback = null)
          return true;
      }
  
@@ -101,6 +127,38 @@ index d8e6f14..61f003d 100755
 +
      /**
       * Give the incoming request its own request, response and headers objects
+      */
+@@ -745,11 +783,31 @@ protected static function beginRequest()
+             \ini_set('session.gc_probability', '0');
+         }
+ 
++        // the cookie of a session started over HTTPS has to be Secure, and this
++        // request may not be served over the same scheme as the one before. A
++        // session.cookie the app sets after boot is its own and left alone
++        if (static::$requestSessionCookie !== null) {
++            if (Config::getStatic('session.cookie') === static::$requestSessionCookie) {
++                static::$requestSessionCookie['secure'] = static::requestIsHttps();
++                Config::set('session.cookie', static::$requestSessionCookie);
++            } else {
++                static::$requestSessionCookie = null;
++            }
++        }
++
+         foreach (static::$requestResets as $reset) {
+             $reset();
+         }
+     }
+ 
++    /**
++     * Is the current request served over HTTPS?
++     */
++    protected static function requestIsHttps(): bool
++    {
++        return !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
++    }
++
+     /**
+      * Release whatever the finished request was holding
       */
 diff --git a/src/functions.php b/src/functions.php
 index fc1052f..e26d407 100755

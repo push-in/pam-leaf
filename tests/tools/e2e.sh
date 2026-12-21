@@ -38,12 +38,13 @@ tar -C "$package" --exclude=./vendor --exclude=./.git --exclude=./composer.lock 
 cd "$app"
 cat > composer.json <<JSON
 {
-    "require": {"leafs/leaf": "$leaf", "pushinbr/pam-leaf": "0.1.0"},
+    "require": {"leafs/leaf": "$leaf", "leafs/session": "^5.2", "pushinbr/pam-leaf": "0.1.0"},
     "repositories": [{"type": "path", "url": "pam-leaf", "options": {"symlink": false, "versions": {"pushinbr/pam-leaf": "0.1.0"}}}]
 }
 JSON
 composer update --no-interaction --no-progress --quiet
 cp "$package/tests/Fixtures/e2e-index.php" index.php
+mkdir sessions
 
 if ! grep -q 'function handleWorkerRequest' vendor/leafs/leaf/src/App.php; then
     # this Leaf cannot be driven by PAM: pam-leaf must refuse, never serve it
@@ -53,8 +54,8 @@ if ! grep -q 'function handleWorkerRequest' vendor/leafs/leaf/src/App.php; then
     grep -q 'pam-leaf needs App::handleWorkerRequest()' server.log || fail "no reason given for refusing this Leaf"
     echo "ok - refuses leafs/leaf $(composer show leafs/leaf | sed -n 's/^versions : \* //p')"
 
-    patch --batch --forward --silent -d vendor/leafs/leaf -p1 < "$package/tests/tools/leaf-worker-runtimes.patch"
 fi
+"$package/tests/tools/patch-leaf.sh" vendor > /dev/null
 
 vendor/bin/pam-leaf start --workers 1 --port "$port" > server.log 2>&1 &
 server=$!
@@ -98,6 +99,53 @@ check 'an echoed body is labelled text/html' 200 '<p>echoed</p>' "$base/echo-htm
 header 'content-type: text/html; charset=UTF-8'
 check 'the worker survived every request' 200 '"boots":1' "$base/"
 
+# leafs/session: a session closed with close() opens again on the next request
+jar=(-b cookies.txt -c cookies.txt)
+check 'a visitor signs in with a session' 200 '"user":"ada"' "${jar[@]}" "$base/session/login/ada"
+check 'close() lets go of the session' 200 '"user":"ada","closed":true' "${jar[@]}" "$base/session/close"
+check "the visitor's next request opens the session again" 200 '"user":"ada"' "${jar[@]}" "$base/session/me"
+check 'another visitor has no session' 200 '"user":null' "$base/session/me"
+
+# concurrent visitors in one worker: served one at a time, each with its own
+# request. A blocking wait holds the worker anyway; a PAM async wait lets PAM
+# start the next request unless pam-leaf limits the worker to one at a time.
+visitors() { # blocking|async
+    local i started elapsed expected
+    started=$(date +%s.%N)
+    for i in $(seq 1 10); do
+        curl -s -H "X-User: h$i" -b "u=c$i" "$base/visitor?wait=$1&u=q$i" > "visitor-$i.out" &
+        pids[$i]=$!
+    done
+    wait "${pids[@]}"
+    elapsed=$(echo "$(date +%s.%N) - $started" | bc)
+    for i in $(seq 1 10); do
+        expected="[\"q$i\",\"h$i\",\"c$i\"]"
+        grep -qF "{\"own\":$expected,\"now\":$expected}" "visitor-$i.out" \
+            || { [ "$1" = async ] && grep -qF 'the response was lost' "visitor-$i.out"; } \
+            || fail "$1 visitor $i got $(head -c 200 "visitor-$i.out")"
+    done
+    # each request waits 0.2 s: one at a time takes at least 10 × 0.2 s
+    [ "$(echo "$elapsed >= 2" | bc)" = 1 ] || fail "10 $1 visitors took ${elapsed}s: served concurrently"
+    echo "ok - 10 concurrent visitors ($1 wait), one at a time (${elapsed:0:4}s), none gets another's request"
+}
+visitors blocking
+visitors async
+
+# Known limitation (README, "Known limitations"): a route that waits on a PAM async
+# API loses pam-leaf's buffer, and Leaf's send() writes the body past PAM.
+# pam-leaf must answer 500 and say why, never an empty 200.
+got=$(curl -s -o body.out -w '%{http_code}' "$base/wait")
+if [ "$got" = 200 ]; then
+    grep -qF '"waited":true' body.out || fail "async wait: 200 with body $(head -c 200 body.out)"
+    echo "ok - a route that waits on Pam\\Async gets its body (PAM keeps the buffer)"
+else
+    [ "$got" = 500 ] || fail "async wait: status $got"
+    grep -qF 'the response was lost' body.out || fail "async wait: 500 body $(head -c 200 body.out)"
+    grep -qF 'pam-leaf: the response of GET /wait was written past' server.log || fail "async wait: nothing in the log"
+    echo "ok - a route that waits on Pam\\Async gets a 500 that says why (known limitation)"
+fi
+check 'the worker goes on after the lost response' 200 '"boots":1' "$base/"
+
 if grep -q 'boot output' server.log; then
     fail "boot output reached the server log"
 fi
@@ -109,3 +157,21 @@ kill -TERM "$server"
 wait "$server" || true
 server=
 echo "ok - stops on SIGTERM"
+
+# production: Leaf's error page tells nothing about the code
+: > server.log
+APP_ENV=production vendor/bin/pam-leaf start --workers 1 --port "$port" > server.log 2>&1 &
+server=$!
+for _ in $(seq 1 100); do
+    curl -fs -o /dev/null "$base/" && break
+    kill -0 "$server" 2>/dev/null || fail "pam-leaf exited before serving"
+    sleep 0.1
+done
+check 'APP_ENV=production: an exception gets a 500' 500 '' "$base/boom"
+for leak in RuntimeException e2e-index.php '#0 '; do
+    ! grep -qF -- "$leak" body.out || fail "APP_ENV=production error page shows $leak"
+done
+echo "ok - APP_ENV=production: the error page shows no exception, path or stack"
+kill -TERM "$server"
+wait "$server" || true
+server=
