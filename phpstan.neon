@@ -1,0 +1,18 @@
+parameters:
+    level: max
+    tmpDir: .phpstan-cache
+    treatPhpDocTypesAsCertain: false
+    paths:
+        - src
+        - bin/pam-leaf
+        - bin/pam-leaf-worker.php
+        - tests
+    excludePaths:
+        analyse:
+            # Leaf entry scripts: Leaf's helpers return untyped values
+            - tests/Fixtures/app.php
+            - tests/Fixtures/no-run.php
+            - tests/Fixtures/e2e-index.php
+    scanFiles:
+        # tests/tools/fetch-pam-runtime.sh
+        - .pam-runtime/bootstrap.php

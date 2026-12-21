@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stands in for PAM in CommandTest: prints what `pam start` would get.
+for argument in "$@"; do
+    printf 'arg=%s\n' "$argument"
+done
+printf 'LEAF_WORKER=%s\nPAM_LEAF_ENTRY=%s\nPAM_LEAF_HOST=%s\nPAM_LEAF_PORT=%s\ncwd=%s\n' \
+    "${LEAF_WORKER-}" "${PAM_LEAF_ENTRY-}" "${PAM_LEAF_HOST-}" "${PAM_LEAF_PORT-}" "$(pwd)"
+exit 3
