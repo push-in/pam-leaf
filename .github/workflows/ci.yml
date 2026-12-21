@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: PHP ${{ matrix.php }}, PAM ${{ matrix.pam }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # PHP runs Composer, the tools and vendor/bin/pam-leaf; the workers run
+        # on the PHP inside PAM. Oldest supported PHP and PAM, and the newest.
+        # The checksum is the pam-v<pam>-linux-x86_64.tar.gz.sha256 published
+        # with that release; bump both together.
+        include:
+          - php: '8.2'
+            pam: 2.2.29
+            sha256: b600b6e7a46b247be0dc1e1bea2d4eb25d6f0b74c3cc0d9aeec709ffb1062688
+          - php: '8.5'
+            pam: 2.2.42
+            sha256: 24537def0eb5949e283935b9ea94f88d26ac4e993e0512e36396834b079fc708
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: composer:v2
+
+      - name: Install PAM ${{ matrix.pam }}
+        env:
+          PAM_VERSION: ${{ matrix.pam }}
+          PAM_SHA256: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          name="pam-v${PAM_VERSION}-linux-x86_64"
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$name.tar.gz" \
+            "https://github.com/push-in/pam/releases/download/v${PAM_VERSION}/$name.tar.gz"
+          echo "${PAM_SHA256}  $name.tar.gz" | sha256sum --check --strict
+          tar -xzf "$name.tar.gz"
+          # PAM_BINARY rather than PATH: PAM ships its own php, which must not
+          # shadow the PHP under test
+          echo "PAM_BINARY=$RUNNER_TEMP/$name/bin/pam" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/$name/bin/pam" --version
+
+      - name: Validate composer.json
+        run: composer validate --strict
+
+      - name: Install dependencies
+        run: composer update --no-interaction --no-progress --prefer-dist
+
+      - name: Prepare Leaf and the PAM runtime source
+        run: |
+          tests/tools/patch-leaf.sh
+          tests/tools/fetch-pam-runtime.sh
+
+      - name: PHPStan
+        run: composer analyse
+
+      - name: PHPUnit
+        run: vendor/bin/phpunit --fail-on-skipped
+
+      - name: End to end
+        run: tests/tools/e2e.sh
