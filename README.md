@@ -19,7 +19,7 @@ A second patch, for `leafs/session` 5.2.0 (`tests/tools/leaf-session-worker-rese
 ## Requirements
 
 - PAM 2.2.29 or newer on Linux or macOS. CI runs 2.2.29 and 2.2.42.
-- PHP 8.2 or newer for Composer and `vendor/bin/pam-leaf`. The workers run PAM's own PHP.
+- PHP 8.2 or newer for Composer, and with the `pcntl` extension for `vendor/bin/pam-leaf`. The workers run PAM's own PHP.
 - `leafs/leaf` with `App::handleWorkerRequest()`, and `leafs/http` 5.1 or newer.
 
 ## Quick start
@@ -33,7 +33,7 @@ vendor/bin/pam-leaf start --workers 4 --port 8000
 
 Without PHP on the host, `pam vendor/bin/pam-leaf start` runs the command with PAM's PHP.
 
-The command runs a foreground `pam start` cluster and stops it on `Ctrl+C` or `SIGTERM`. `SIGHUP` to the PAM master replaces the workers without dropping requests. In a project PAM recognises (one with a `pam.json`), the command is also `pam leaf:start`.
+The command becomes a foreground `pam start` cluster (it hands its process to PAM with `pcntl_exec()`), so `Ctrl+C` or a `SIGTERM` to its PID stops every worker. Without `pcntl`, it refuses to start rather than leave PAM serving after a `SIGTERM`; `pam vendor/bin/pam-leaf start` runs it on PAM's PHP, which has `pcntl`. `SIGHUP` to the PAM master replaces the workers without dropping requests. In a project PAM recognises (one with a `pam.json`), the command is also `pam leaf:start`.
 
 | Option | Default | |
 |---|---|---|

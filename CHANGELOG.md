@@ -9,7 +9,10 @@ All notable changes to PAM Leaf will be documented here.
 - `vendor/bin/pam-leaf start` (`pam leaf:start` in PAM projects): serves a
   Leaf application from a foreground `pam start` cluster in Leaf's worker mode,
   with `--workers`, `--host`, `--port` and `--entry`. Other options go to
-  `pam start` unchanged.
+  `pam start` unchanged. The command hands its process to PAM, so a
+  `SIGTERM` to it stops the cluster; on a PHP without `pcntl` it refuses to
+  start instead of running PAM as a child that a `SIGTERM` would leave
+  serving.
 - `Pam\Leaf\Worker`: boots the entry script once per worker and serves each
   request through `App::handleWorkerRequest()` and `App::finishWorkerRequest()`.
   Refuses to start when Leaf is not in worker mode (`LEAF_WORKER` is not

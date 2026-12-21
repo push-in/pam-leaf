@@ -26,6 +26,9 @@
         "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^11.5|^12.5"
     },
+    "suggest": {
+        "ext-pcntl": "Needed by vendor/bin/pam-leaf to hand its process to PAM; or run it as `pam vendor/bin/pam-leaf start`"
+    },
     "autoload": {
         "psr-4": {
             "Pam\\Leaf\\": "src/"

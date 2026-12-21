@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pam\Leaf\Tests;
 
+use PHPUnit\Framework\Attributes\RequiresFunction;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -22,12 +23,16 @@ final class CommandTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->project.'/{,.}[!.]*', GLOB_BRACE) ?: [] as $file) {
+        foreach (glob($this->project.'/{,.}[!.]*/*', GLOB_BRACE) ?: [] as $file) {
             unlink($file);
+        }
+        foreach (glob($this->project.'/{,.}[!.]*', GLOB_BRACE) ?: [] as $file) {
+            is_dir($file) ? rmdir($file) : unlink($file);
         }
         rmdir($this->project);
     }
 
+    #[RequiresFunction('pcntl_exec')]
     public function testStartsPamWithLeafsWorkerModeAndTheDefaults(): void
     {
         [$status, $output] = $this->command(['start']);
@@ -45,6 +50,7 @@ final class CommandTest extends TestCase
         ], $output);
     }
 
+    #[RequiresFunction('pcntl_exec')]
     public function testOptionsInBothSpellingsAndPamOptionsPassThrough(): void
     {
         file_put_contents($this->project.'/server.php', "<?php\n");
@@ -105,18 +111,70 @@ final class CommandTest extends TestCase
         self::assertStringStartsWith('Usage: vendor/bin/pam-leaf start', $output[0]);
     }
 
+    #[RequiresFunction('pcntl_exec')]
+    public function testFindsARelativePamBinary(): void
+    {
+        mkdir($this->project.'/bin');
+        copy(__DIR__.'/Fixtures/fake-pam', $this->project.'/bin/pam');
+        chmod($this->project.'/bin/pam', 0755);
+
+        [$status, $output] = $this->command(['start'], ['PAM_BINARY' => 'bin/pam']);
+
+        self::assertSame(3, $status);
+        self::assertSame('arg=start', $output[0]);
+    }
+
+    #[RequiresFunction('pcntl_exec')]
+    public function testFindsPamOnThePath(): void
+    {
+        mkdir($this->project.'/tools');
+        copy(__DIR__.'/Fixtures/fake-pam', $this->project.'/tools/pam');
+        chmod($this->project.'/tools/pam', 0755);
+
+        [$status, $output] = $this->command(['start'], ['PAM_BINARY' => '', 'PATH' => $this->project.'/tools:'.getenv('PATH')]);
+
+        self::assertSame(3, $status);
+        self::assertSame('arg=start', $output[0]);
+    }
+
+    public function testRefusesAPamItCannotFind(): void
+    {
+        [$status, $output, $errors] = $this->command(['start'], ['PAM_BINARY' => 'pam-leaf-missing-pam']);
+
+        self::assertSame(69, $status);
+        self::assertSame([''], $output);
+        self::assertStringContainsString('cannot find pam-leaf-missing-pam', $errors);
+    }
+
+    /**
+     * Without pcntl_exec(), PAM would have to run as a child, and a SIGTERM to
+     * pam-leaf (a supervisor, `docker stop`) would leave it serving the port.
+     */
+    public function testRefusesToRunPamAsAChildWithoutPcntl(): void
+    {
+        [$status, $output, $errors] = $this->command(['start'], [], ['-d', 'disable_functions=pcntl_exec']);
+
+        self::assertSame(69, $status);
+        self::assertSame([''], $output);
+        self::assertStringContainsString('has no pcntl_exec(), so a SIGTERM would stop pam-leaf and leave PAM serving', $errors);
+        self::assertStringContainsString('run `'.__DIR__.'/Fixtures/fake-pam vendor/bin/pam-leaf start`, which uses PAM\'s own PHP, or enable the pcntl extension', $errors);
+    }
+
     /**
      * @param list<string> $arguments
+     * @param array<string, string> $variables
+     * @param list<string> $phpOptions
      * @return array{int, list<string>, string}
      */
-    private function command(array $arguments): array
+    private function command(array $arguments, array $variables = [], array $phpOptions = []): array
     {
         $environment = getenv();
         unset($environment['LEAF_WORKER'], $environment['PAM_LEAF_ENTRY'], $environment['PAM_LEAF_HOST'], $environment['PAM_LEAF_PORT']);
         $environment['PAM_BINARY'] = __DIR__.'/Fixtures/fake-pam';
+        $environment = array_merge($environment, $variables);
 
         $process = proc_open(
-            array_merge([PHP_BINARY, dirname(__DIR__).'/bin/pam-leaf'], $arguments),
+            array_merge([PHP_BINARY], $phpOptions, [dirname(__DIR__).'/bin/pam-leaf'], $arguments),
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
             $this->project,

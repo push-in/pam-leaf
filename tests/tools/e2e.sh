@@ -175,6 +175,12 @@ fi
 kill -TERM "$server"
 wait "$server" || true
 server=
+# the whole cluster, not just pam-leaf: nothing may keep serving the port
+for _ in $(seq 1 50); do
+    curl -s -o /dev/null --max-time 1 "$base/" || break
+    sleep 0.1
+done
+! curl -s -o /dev/null --max-time 1 "$base/" || fail "PAM still serves $base after SIGTERM to pam-leaf"
 echo "ok - stops on SIGTERM"
 
 # production: Leaf's error page tells nothing about the code
