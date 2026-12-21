@@ -21,4 +21,6 @@ All notable changes to PAM Leaf will be documented here.
   PHP's `default_mimetype` and `default_charset`, as PHP-FPM does.
 - Answers `500` and logs why when a response is written past PAM's output
   buffers, which is what happens to a route that waits on a PAM async API
-  (see "Known limitations" in the README), instead of an empty `200`.
+  or ends every buffer itself (see "Known limitations" in the README),
+  instead of an empty `200`. On a PAM that takes such output into the body,
+  the body is sent as written, with no `500` added to it.

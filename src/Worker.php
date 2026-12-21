@@ -20,6 +20,12 @@ final class Worker
 {
     private const BUFFER = self::class.'::collect';
 
+    /**
+     * The buffer a PAM runtime that takes output written below level 0 into
+     * the body (rather than the worker's stdout) keeps around each request.
+     */
+    private const PAM_CAPTURE = 'Pam\\Internal\\Runtime::captureOutput';
+
     private static bool $booted = false;
 
     /**
@@ -106,6 +112,7 @@ final class Worker
         // stdout. It stops at the first buffer it may not flush: this one,
         // which keeps the body until the request is over.
         $level = \ob_get_level();
+        $captured = $level > 0 && (\ob_list_handlers()[$level - 1] ?? null) === self::PAM_CAPTURE;
         \ob_start(self::BUFFER, 0, \PHP_OUTPUT_HANDLER_CLEANABLE | \PHP_OUTPUT_HANDLER_REMOVABLE);
 
         try {
@@ -117,7 +124,7 @@ final class Worker
                 App::finishWorkerRequest();
             }
         } finally {
-            self::respond($level);
+            self::respond($level, $captured);
         }
     }
 
@@ -130,7 +137,7 @@ final class Worker
         return $output;
     }
 
-    private static function respond(int $level): void
+    private static function respond(int $level, bool $captured): void
     {
         // buffers the app left open above this one belong to its body
         while (\ob_get_level() > $level + 1 && self::topBuffer() !== self::BUFFER && \ob_end_flush()) {
@@ -139,12 +146,24 @@ final class Worker
 
         $body = \ob_get_level() === $level + 1 && self::topBuffer() === self::BUFFER ? (string) \ob_get_clean() : '';
 
+        if (\ob_get_level() < $level && $captured) {
+            // The app ended PAM's buffers too (a download that drops every
+            // buffer first). This PAM takes what was written past them into
+            // the body, and finds out on its own that its buffer is gone.
+            if (!\headers_sent()) {
+                self::defaultContentType();
+            }
+
+            return;
+        }
+
         if (\ob_get_level() < $level) {
-            // Something closed PAM's own buffers, so the body went to the
-            // worker's stdout. The known case: the route waited on a PAM async
-            // API (Pam\Async, Pam\Http\Client), which takes this buffer away
-            // while the request is suspended, and Leaf's send() then closed
-            // the rest. Answer with an error rather than an empty 200.
+            // Something closed PAM's own buffers, and this PAM hands what was
+            // written past them to the worker's stdout. The known cases: the
+            // route waited on a PAM async API (Pam\Async, Pam\Http\Client),
+            // which takes this buffer away while the request is suspended, and
+            // Leaf's send() then closed the rest; or the app ended every
+            // buffer itself. Answer with an error rather than an empty 200.
             while (\ob_get_level() < $level) {
                 \ob_start();
             }

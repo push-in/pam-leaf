@@ -146,6 +146,25 @@ else
 fi
 check 'the worker goes on after the lost response' 200 '"boots":1' "$base/"
 
+# A route that ends every buffer, PAM's included, writes past PAM. A PAM that
+# takes that output into the body answers it as is; an older one hands it to
+# the worker's stdout, and pam-leaf must answer 500 and say why.
+got=$(curl -s -o body.out -w '%{http_code}' "$base/drain")
+if [ "$got" = 200 ]; then
+    [ "$(cat body.out)" = drained-body ] || fail "drained buffers: 200 with body $(head -c 200 body.out)"
+    ! grep -qF 'pam-leaf: the response of GET /drain' server.log || fail "drained buffers: a delivered body was logged as lost"
+    ! grep -qF drained-body server.log || fail "drained buffers: the body reached the worker's stdout"
+    echo "ok - a route that ends every buffer gets its body (PAM takes it)"
+else
+    [ "$got" = 500 ] || fail "drained buffers: status $got"
+    grep -qF 'the response was lost' body.out || fail "drained buffers: 500 body $(head -c 200 body.out)"
+    # a PAM that took the body into the response must not get a 500 on top of it
+    ! grep -qF drained-body body.out || fail "drained buffers: a 500 after a body that was delivered"
+    grep -qF 'pam-leaf: the response of GET /drain was written past' server.log || fail "drained buffers: nothing in the log"
+    echo "ok - a route that ends every buffer gets a 500 that says why (older PAM)"
+fi
+check 'the worker goes on after ending every buffer' 200 '"boots":1' "$base/"
+
 if grep -q 'boot output' server.log; then
     fail "boot output reached the server log"
 fi

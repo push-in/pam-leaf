@@ -71,6 +71,13 @@ app()->get('/wait', function () {
     \Pam\Async\delay(0.05);
     response()->json(['waited' => true]);
 });
+app()->get('/drain', function () {
+    // what a download does before streaming a file: drop every buffer, PAM's included
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    echo 'drained-body';
+});
 app()->get('/echo-html', function () {
     echo '<p>echoed</p>';
 });
