@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# Serves one Leaf application (app/index.php) with pam-leaf, FrankenPHP's worker
+# mode and nginx + PHP-FPM, loads each route with wrk and prints req/s, p99
+# latency and the memory of the whole server (PSS of every process it runs).
+#
+#   benchmarks/run.sh
+#
+# Each runtime that has a binary takes part. Environment, with defaults:
+#   PAM_BIN=pam  FRANKENPHP_BIN=  PHP_FPM_BIN=  NGINX_BIN=  WRK_BIN=wrk
+#   WORKERS=4 CONNECTIONS=64 THREADS=2 DURATION=20s WARMUP=5s ROUNDS=3
+#   SERVER_CPUS=0-3 CLIENT_CPUS=4-5   (taskset lists; server and wrk never share a core)
+#   PORT=18480 RESULTS=benchmarks/results
+#
+# Rounds go runtime after runtime (A B C, A B C, ...) so that a slow moment of
+# the machine does not land on one runtime only; the tables show the median.
+set -euo pipefail
+
+bench=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+package=$(dirname "$bench")
+
+PAM_BIN=${PAM_BIN:-pam}
+FRANKENPHP_BIN=${FRANKENPHP_BIN:-}
+PHP_FPM_BIN=${PHP_FPM_BIN:-}
+NGINX_BIN=${NGINX_BIN:-}
+WRK_BIN=${WRK_BIN:-wrk}
+WORKERS=${WORKERS:-4}
+CONNECTIONS=${CONNECTIONS:-64}
+THREADS=${THREADS:-2}
+DURATION=${DURATION:-20s}
+WARMUP=${WARMUP:-5s}
+ROUNDS=${ROUNDS:-3}
+SERVER_CPUS=${SERVER_CPUS:-0-3}
+CLIENT_CPUS=${CLIENT_CPUS:-4-5}
+PORT=${PORT:-18480}
+RESULTS=${RESULTS:-$bench/results}
+
+routes=('/' '/users/42?fields=name,email' '/posts?page=3')
+work=$(mktemp -d)
+server=
+
+stop_server() {
+    [ -n "$server" ] || return 0
+    kill -TERM "$server" 2>/dev/null || true
+    wait "$server" 2>/dev/null || true
+    server=
+    # nginx and PHP-FPM run as two trees
+    if [ -f "$work/run/fpm.pid" ]; then
+        kill -TERM "$(cat "$work/run/fpm.pid")" 2>/dev/null || true
+        wait "$(cat "$work/run/fpm.pid")" 2>/dev/null || true
+        rm -f "$work/run/fpm.pid"
+    fi
+    for _ in $(seq 1 100); do
+        port_busy || return 0
+        sleep 0.1
+    done
+    echo "run.sh: port $PORT still in use after stopping the server" >&2
+    exit 1
+}
+cleanup() { stop_server; rm -rf "$work"; }
+trap cleanup EXIT
+
+port_busy() { ss -Htln "sport = :$PORT" | grep -q .; }
+
+# every process under a PID, the PID included
+tree() {
+    local pid=$1 child
+    echo "$pid"
+    # shellcheck disable=SC2013 # one PID per word
+    for child in $(cat /proc/"$pid"/task/*/children 2>/dev/null); do
+        tree "$child"
+    done
+}
+
+# proportional set size of whole process trees, in MiB (shared pages counted once)
+pss_mib() {
+    local pid total=0 kib
+    for pid in $(for root in "$@"; do tree "$root"; done | sort -u); do
+        kib=$(awk '/^Pss:/ {print $2}' /proc/"$pid"/smaps_rollup 2>/dev/null || true)
+        total=$((total + ${kib:-0}))
+    done
+    awk -v k="$total" 'BEGIN {printf "%.1f", k / 1024}'
+}
+
+render() { # template output
+    sed -e "s#@RUN@#$work/run#g" -e "s#@APP@#$work/app#g" -e "s#@PORT@#$PORT#g" \
+        -e "s#@WORKERS@#$WORKERS#g" -e "s#@NGINX_WORKERS@#$(( (WORKERS + 1) / 2 ))#g" "$1" > "$2"
+}
+
+wait_ready() {
+    for _ in $(seq 1 200); do
+        if curl -fs -o /dev/null "http://127.0.0.1:$PORT/"; then
+            return 0
+        fi
+        kill -0 "$server" 2>/dev/null || { echo "run.sh: the $1 server exited; log:" >&2; cat "$work/run/$1.log" >&2; exit 1; }
+        sleep 0.1
+    done
+    echo "run.sh: the $1 server did not answer in 20 s" >&2
+    exit 1
+}
+
+start_pam() {
+    (cd "$work/app" && exec taskset -c "$SERVER_CPUS" "$PAM_BIN" vendor/bin/pam-leaf start \
+        --workers "$WORKERS" --port "$PORT") > "$work/run/pam.log" 2>&1 &
+    server=$!
+}
+
+start_frankenphp() {
+    render "$bench/conf/Caddyfile" "$work/run/Caddyfile"
+    (cd "$work/app" && exec taskset -c "$SERVER_CPUS" "$FRANKENPHP_BIN" run \
+        --config "$work/run/Caddyfile" --adapter caddyfile) > "$work/run/frankenphp.log" 2>&1 &
+    server=$!
+}
+
+start_fpm() {
+    render "$bench/conf/php-fpm.conf" "$work/run/php-fpm.conf"
+    render "$bench/conf/nginx.conf" "$work/run/nginx.conf"
+    taskset -c "$SERVER_CPUS" "$PHP_FPM_BIN" --nodaemonize --fpm-config "$work/run/php-fpm.conf" \
+        -c "$bench/conf/php.ini" > "$work/run/fpm.log" 2>&1 &
+    echo $! > "$work/run/fpm.pid"
+    for _ in $(seq 1 100); do [ -S "$work/run/php-fpm.sock" ] && break; sleep 0.1; done
+    taskset -c "$SERVER_CPUS" "$NGINX_BIN" -c "$work/run/nginx.conf" -p "$work/run" > "$work/run/fpm-nginx.log" 2>&1 &
+    server=$!
+}
+
+# the Leaf app, with pam-leaf installed the way Composer installs it from Packagist
+mkdir -p "$work/app/pam-leaf" "$work/run" "$RESULTS"
+tar -C "$package" --exclude=./vendor --exclude=./.git --exclude=./composer.lock --exclude=./benchmarks/results \
+    --exclude=./.phpstan-cache --exclude=./.phpunit.cache --exclude=./.pam-runtime -cf - . | tar -C "$work/app/pam-leaf" -xf -
+cp "$bench/app/index.php" "$work/app/index.php"
+cat > "$work/app/composer.json" <<'JSON'
+{
+    "require": {"leafs/leaf": "5.2.0", "leafs/http": "5.1.0", "pushinbr/pam-leaf": "0.1.0"},
+    "repositories": [{"type": "path", "url": "pam-leaf", "options": {"symlink": false, "versions": {"pushinbr/pam-leaf": "0.1.0"}}}],
+    "config": {"optimize-autoloader": true}
+}
+JSON
+(cd "$work/app" && composer update --no-dev --no-interaction --no-progress --quiet)
+# until a Leaf release has App::handleWorkerRequest(); PHP-FPM and FrankenPHP run the same patched copy
+"$package/tests/tools/patch-leaf.sh" "$work/app/vendor" > /dev/null
+
+runtimes=(pam)
+[ -z "$FRANKENPHP_BIN" ] || runtimes+=(frankenphp)
+[ -z "$PHP_FPM_BIN" ] || [ -z "$NGINX_BIN" ] || runtimes+=(fpm)
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+csv="$RESULTS/$stamp.csv"
+echo "round,runtime,route,rps,p50_ms,p99_ms,errors,pss_mib,processes" > "$csv"
+
+{
+    echo "date: $(date -u +%FT%TZ)"
+    echo "cpu: $(sed -n 's/^model name\s*: //p' /proc/cpuinfo | head -1), $(nproc) threads"
+    echo "kernel: $(uname -r)"
+    echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)"
+    echo "server cpus: $SERVER_CPUS, wrk cpus: $CLIENT_CPUS"
+    echo "workers: $WORKERS, wrk: -t$THREADS -c$CONNECTIONS -d$DURATION, warmup $WARMUP, rounds $ROUNDS"
+    echo "pam: $("$PAM_BIN" --version)"
+    [ -z "$FRANKENPHP_BIN" ] || echo "frankenphp: $("$FRANKENPHP_BIN" version)"
+    [ -z "$PHP_FPM_BIN" ] || echo "php-fpm: $("$PHP_FPM_BIN" -v | head -1)"
+    [ -z "$NGINX_BIN" ] || echo "nginx: $("$NGINX_BIN" -v 2>&1)"
+    echo "wrk: $("$WRK_BIN" -v 2>&1 | head -1)"
+    echo "leaf: $(cd "$work/app" && composer show leafs/leaf | sed -n 's/^versions : \* //p')"
+} | tee "$RESULTS/$stamp.env"
+
+# wrk's --latency figure, in milliseconds
+to_ms() {
+    awk -v v="$1" 'BEGIN {
+        n = v + 0; u = v; sub(/^[0-9.]+/, "", u)
+        if (u == "us") n /= 1000; else if (u == "s") n *= 1000; else if (u == "m") n *= 60000
+        printf "%.2f", n
+    }'
+}
+
+for round in $(seq 1 "$ROUNDS"); do
+    for runtime in "${runtimes[@]}"; do
+        port_busy && { echo "run.sh: port $PORT is taken before $runtime starts" >&2; exit 1; }
+        "start_$runtime"
+        wait_ready "$runtime"
+        pids=("$server")
+        [ "$runtime" != fpm ] || pids+=("$(cat "$work/run/fpm.pid")")
+
+        for route in "${routes[@]}"; do
+            url="http://127.0.0.1:$PORT$route"
+            # a misrouted server answers fast too: check the answer before timing it
+            check=$(curl -s -o "$work/run/body" -w '%{http_code} %{content_type}' "$url")
+            if [ "$check" != "200 application/json" ] || ! grep -q '"' "$work/run/body"; then
+                echo "run.sh: $runtime answered $route with '$check': $(head -c 300 "$work/run/body")" >&2
+                exit 1
+            fi
+            taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$WARMUP" "$url" > /dev/null
+            out=$(taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$DURATION" --latency "$url")
+            rps=$(awk '/^Requests\/sec:/ {print $2}' <<< "$out")
+            p50=$(to_ms "$(awk '$1 == "50%" {print $2}' <<< "$out")")
+            p99=$(to_ms "$(awk '$1 == "99%" {print $2}' <<< "$out")")
+            errors=$(awk '/Non-2xx|Socket errors/ {s = s $0 "; "} END {print s}' <<< "$out" | tr ',' ' ')
+            pss=$(pss_mib "${pids[@]}")
+            procs=$(for root in "${pids[@]}"; do tree "$root"; done | sort -u | wc -l)
+            echo "$round,$runtime,\"$route\",$rps,$p50,$p99,${errors:-0},$pss,$procs" | tee -a "$csv"
+        done
+        stop_server
+    done
+done
+
+echo
+echo "medians of $ROUNDS rounds ($csv)"
+python3 - "$csv" <<'PY'
+import csv, statistics, sys
+rows = list(csv.DictReader(open(sys.argv[1])))
+cells = {}
+for r in rows:
+    cells.setdefault((r["route"], r["runtime"]), []).append(r)
+print("| Route | Runtime | req/s (median) | req/s (min–max) | p50 ms | p99 ms | memory MiB (PSS) | processes | errors |")
+print("|---|---|---:|---:|---:|---:|---:|---:|---|")
+for (route, runtime), rs in cells.items():
+    med = lambda k: statistics.median(float(x[k]) for x in rs)
+    rps = [float(x["rps"]) for x in rs]
+    errors = sorted({x["errors"] for x in rs} - {"0"})
+    print(f"| `{route}` | {runtime} | {med('rps'):,.0f} | {min(rps):,.0f}–{max(rps):,.0f} | {med('p50_ms'):.2f} | {med('p99_ms'):.2f} | {med('pss_mib'):.1f} | {rs[0]['processes']} | {'; '.join(errors) or 'none'} |")
+PY

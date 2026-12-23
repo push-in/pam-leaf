@@ -2,6 +2,15 @@
 
 All notable changes to PAM Leaf will be documented here.
 
+## Unreleased
+
+### Added
+
+- `benchmarks/run.sh`: serves one Leaf application with pam-leaf, FrankenPHP's
+  worker mode and nginx + PHP-FPM, and reports req/s, p50 and p99 latency and
+  memory (PSS of the whole server). Results and method in
+  `benchmarks/README.md`.
+
 ## 0.1.0 - 2026-12-21
 
 ### Added

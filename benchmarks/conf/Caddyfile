@@ -1,0 +1,16 @@
+{
+	admin off
+	auto_https off
+	frankenphp {
+		num_threads @WORKERS@
+		worker {
+			file @APP@/index.php
+			num @WORKERS@
+		}
+	}
+}
+
+http://127.0.0.1:@PORT@ {
+	root * @APP@
+	php_server
+}
