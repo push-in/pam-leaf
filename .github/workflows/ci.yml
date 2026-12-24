@@ -30,8 +30,8 @@ jobs:
             pam: 2.2.29
             sha256: b600b6e7a46b247be0dc1e1bea2d4eb25d6f0b74c3cc0d9aeec709ffb1062688
           - php: '8.5'
-            pam: 2.2.42
-            sha256: 24537def0eb5949e283935b9ea94f88d26ac4e993e0512e36396834b079fc708
+            pam: 2.2.43
+            sha256: ec0db4eeadb8c03e7be236bff85ec324d6fecf722ffe8e166c3d17ca5e77f8bf
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

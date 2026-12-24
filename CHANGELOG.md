@@ -11,6 +11,14 @@ All notable changes to PAM Leaf will be documented here.
   memory (PSS of the whole server). Results and method in
   `benchmarks/README.md`.
 
+### Changed
+
+- Routes can wait on PAM async APIs (`Pam\Async\delay()`, `Pam\Http\Client`)
+  with PAM 2.2.43 or newer, which keeps the request's output buffers across
+  the wait; pam-leaf already sent the body as written on such a PAM. The
+  README's "Known limitations" and the `500` log line now name PAM 2.2.43 as
+  the fix instead of calling the limitation unfixed.
+
 ## 0.1.0 - 2026-12-21
 
 ### Added

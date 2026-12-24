@@ -18,7 +18,7 @@ A second patch, for `leafs/session` 5.2.0 (`tests/tools/leaf-session-worker-rese
 
 ## Requirements
 
-- PAM 2.2.29 or newer on Linux or macOS. CI runs 2.2.29 and 2.2.42.
+- PAM 2.2.29 or newer on Linux or macOS. CI runs 2.2.29 and 2.2.43.
 - PHP 8.2 or newer for Composer, and with the `pcntl` extension for `vendor/bin/pam-leaf`. The workers run PAM's own PHP.
 - `leafs/leaf` with `App::handleWorkerRequest()`, and `leafs/http` 5.1 or newer.
 
@@ -92,7 +92,7 @@ Medians of 5 rounds on a laptop chip (Intel i7-1255U) that was running other job
 
 ## Known limitations
 
-- **A route cannot wait on a PAM async API yet** (`Pam\Async\delay()`, `Pam\Http\Client`, anything that suspends the request). While the request is suspended, PAM takes away the output buffers opened by PHP code, pam-leaf's included, and Leaf's `send()` then writes the body past PAM. The response is lost. pam-leaf answers `500 Internal Server Error` and logs `pam-leaf: the response of GET /… was written past PAM's output buffers`. It never answers an empty `200`. The body itself shows up in the worker's output. Blocking calls work: `curl_exec()`, `file_get_contents()`, PDO, `usleep()`. The same happens to a route that ends every output buffer itself before writing (`while (ob_get_level() > 0) ob_end_clean();`, as some download code does). A fix in PAM is planned: it will keep those buffers across the suspension and take output written past them into the body. pam-leaf detects a PAM with that fix and then sends the body as written.
+- **With PAM before 2.2.43, a route cannot wait on a PAM async API** (`Pam\Async\delay()`, `Pam\Http\Client`, anything that suspends the request). While the request is suspended, those PAM releases take away the output buffers opened by PHP code, pam-leaf's included, and Leaf's `send()` then writes the body past PAM. The response is lost. pam-leaf answers `500 Internal Server Error` and logs `pam-leaf: the response of GET /… was written past PAM's output buffers`. It never answers an empty `200`. The body itself shows up in the worker's output. Blocking calls work: `curl_exec()`, `file_get_contents()`, PDO, `usleep()`. The same happens to a route that ends every output buffer itself before writing (`while (ob_get_level() > 0) ob_end_clean();`, as some download code does). PAM 2.2.43 keeps those buffers across the suspension and takes output written past them into the body; pam-leaf detects it and sends the body as written, so both cases work there.
 - `HEAD` requests only match routes registered for `HEAD`, as with Leaf under PHP-FPM.
 
 ## Evaluated packages

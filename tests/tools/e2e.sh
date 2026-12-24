@@ -131,10 +131,21 @@ visitors() { # blocking|async
 visitors blocking
 visitors async
 
-# Known limitation (README, "Known limitations"): a route that waits on a PAM async
-# API loses pam-leaf's buffer, and Leaf's send() writes the body past PAM.
-# pam-leaf must answer 500 and say why, never an empty 200.
+# PAM 2.2.43 keeps a handler's output buffers across async waits and takes output
+# written past them into the body: from that release both cases below must get
+# their body. Before it (README, "Known limitations"), a route that waits on a
+# PAM async API loses pam-leaf's buffer and Leaf's send() writes the body past
+# PAM; pam-leaf must answer 500 and say why, never an empty 200.
+pam_version=$("${PAM_BINARY:-pam}" --version | awk '{print $2}')
+keeps_buffers=false
+if printf '%s\n' 2.2.43 "$pam_version" | sort -V -C; then
+    keeps_buffers=true
+fi
+
 got=$(curl -s -o body.out -w '%{http_code}' "$base/wait")
+if [ "$got" != 200 ] && [ "$keeps_buffers" = true ]; then
+    fail "async wait: status $got on pam $pam_version, which keeps the buffers"
+fi
 if [ "$got" = 200 ]; then
     grep -qF '"waited":true' body.out || fail "async wait: 200 with body $(head -c 200 body.out)"
     echo "ok - a route that waits on Pam\\Async gets its body (PAM keeps the buffer)"
@@ -142,7 +153,7 @@ else
     [ "$got" = 500 ] || fail "async wait: status $got"
     grep -qF 'the response was lost' body.out || fail "async wait: 500 body $(head -c 200 body.out)"
     grep -qF 'pam-leaf: the response of GET /wait was written past' server.log || fail "async wait: nothing in the log"
-    echo "ok - a route that waits on Pam\\Async gets a 500 that says why (known limitation)"
+    echo "ok - a route that waits on Pam\\Async gets a 500 that says why (PAM before 2.2.43)"
 fi
 check 'the worker goes on after the lost response' 200 '"boots":1' "$base/"
 
@@ -150,6 +161,9 @@ check 'the worker goes on after the lost response' 200 '"boots":1' "$base/"
 # takes that output into the body answers it as is; an older one hands it to
 # the worker's stdout, and pam-leaf must answer 500 and say why.
 got=$(curl -s -o body.out -w '%{http_code}' "$base/drain")
+if [ "$got" != 200 ] && [ "$keeps_buffers" = true ]; then
+    fail "drained buffers: status $got on pam $pam_version, which takes the output"
+fi
 if [ "$got" = 200 ]; then
     [ "$(cat body.out)" = drained-body ] || fail "drained buffers: 200 with body $(head -c 200 body.out)"
     ! grep -qF 'pam-leaf: the response of GET /drain' server.log || fail "drained buffers: a delivered body was logged as lost"
