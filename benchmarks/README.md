@@ -32,7 +32,7 @@ A runtime without a binary is skipped. `benchmarks/results/` keeps the raw CSV a
 
 ## Results
 
-Run of 24 December 2026 ([raw CSV](results/20261224T152330Z.csv), [machine details and settings](results/20261224T152330Z.env)): pam 2.2.43, FrankenPHP 1.14.2 (its static build, PHP 8.6.1, Caddy 2.11.9), PHP-FPM 8.5.14, nginx 1.30.9, Leaf 5.2.0, 4 workers, 5 rounds (`ROUNDS=5`). The machine is an Intel Core i7-1255U laptop chip (12 threads, Linux 7.0) that was running other jobs: its load average was 6.6 at the start. Treat the figures as ratios on one machine, not as absolute numbers.
+Run of 24 December 2026 ([raw CSV](results/20261224T174721Z.csv), [machine details and settings](results/20261224T174721Z.env)): pam 2.2.43, FrankenPHP 1.14.2 (its static build, PHP 8.6.1, Caddy 2.11.9), PHP-FPM 8.5.14, nginx 1.30.9, Leaf 5.2.0, 4 workers, 5 rounds (`ROUNDS=5`). The machine is an Intel Core i7-1255U laptop chip (12 threads, Linux 7.0) that was running other jobs: its load average was 17.2 at the start. Treat the figures as ratios on one machine, not as absolute numbers.
 
 PHP settings, read by the script from a live worker of each runtime before timing:
 
@@ -48,29 +48,30 @@ PHP settings, read by the script from a live worker of each runtime before timin
 
 | Route | Runtime | req/s (median) | req/s (min–max) | p50 ms | p99 ms | memory MiB (PSS) | processes | errors |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `/` | pam | 47,182 | 40,595–59,896 | 1.01 | 7.59 | 38.0 | 6 | none |
-| `/users/42?fields=name,email` | pam | 36,012 | 28,432–43,648 | 1.35 | 7.69 | 44.9 | 6 | none |
-| `/posts?page=3` | pam | 20,634 | 16,448–21,422 | 2.59 | 11.29 | 45.2 | 6 | none |
-| `/` | frankenphp | 13,334 | 13,221–14,332 | 4.41 | 18.18 | 117.4 | 1 | none |
-| `/users/42?fields=name,email` | frankenphp | 13,050 | 11,387–14,650 | 4.65 | 17.66 | 417.0 | 1 | none |
-| `/posts?page=3` | frankenphp | 9,280 | 8,641–10,611 | 6.51 | 21.47 | 417.6 | 1 | none |
-| `/` | fpm | 8,424 | 7,146–9,024 | 7.07 | 16.57 | 21.1 | 8 | none |
-| `/users/42?fields=name,email` | fpm | 6,656 | 6,183–8,107 | 8.70 | 21.29 | 21.7 | 8 | none |
-| `/posts?page=3` | fpm | 5,433 | 5,023–6,165 | 10.74 | 25.79 | 21.8 | 8 | none |
+| `/` | pam | 56,605 | 42,765–62,288 | 0.92 | 5.20 | 37.8 | 6 | none |
+| `/users/42?fields=name,email` | pam | 40,384 | 27,606–41,309 | 1.11 | 6.88 | 44.7 | 6 | none |
+| `/posts?page=3` | pam | 22,215 | 18,043–23,529 | 2.49 | 7.78 | 44.9 | 6 | none |
+| `/` | frankenphp | 18,344 | 16,667–18,452 | 3.29 | 13.22 | 123.2 | 1 | none |
+| `/users/42?fields=name,email` | frankenphp | 14,969 | 13,398–16,216 | 4.04 | 15.11 | 422.2 | 1 | none |
+| `/posts?page=3` | frankenphp | 11,217 | 9,850–12,406 | 5.42 | 17.08 | 423.6 | 1 | none |
+| `/` | fpm | 8,737 | 7,920–9,643 | 6.43 | 17.27 | 21.1 | 8 | none |
+| `/users/42?fields=name,email` | fpm | 7,786 | 6,288–8,969 | 7.35 | 19.48 | 21.7 | 8 | none |
+| `/posts?page=3` | fpm | 6,277 | 4,897–6,889 | 9.06 | 24.53 | 21.8 | 8 | none |
 
 Ratios of req/s within each round (the script prints them):
 
 | Route | pam-leaf ÷ FrankenPHP | pam-leaf ÷ PHP-FPM | FrankenPHP ÷ PHP-FPM |
 |---|---|---|---|
-| `/` | 2.97× to 4.49× (median 3.48×) | 5.01× to 8.38× (5.59×) | 1.47× to 1.88× (1.70×) |
-| `/users/42` | 2.16× to 3.56× (3.16×) | 4.44× to 6.56× (4.97×) | 1.40× to 2.21× (1.96×) |
-| `/posts` | 1.57× to 2.48× (2.23×) | 3.02× to 4.21× (3.36×) | 1.51× to 1.92× (1.82×) |
+| `/` | 2.33× to 3.68× (median 3.21×) | 5.40× to 7.10× (6.46×) | 1.91× to 2.32× (1.93×) |
+| `/users/42` | 2.06× to 2.84× (2.67×) | 3.55× to 6.42× (4.85×) | 1.71× to 2.40× (1.81×) |
+| `/posts` | 1.59× to 2.26× (2.10×) | 2.80× to 4.80× (3.30×) | 1.47× to 2.29× (1.88×) |
 
-- **pam-leaf and FrankenPHP** both boot Leaf once per worker, and both run each request through the same Leaf method (`App::handleWorkerRequest()`, from FrankenPHP's own loop or from pam-leaf's). What differs is the server around PHP, and its fixed cost per request weighs most on the plain JSON route and least on `/posts`, where building and encoding 50 records takes a larger share. pam-leaf's p99 latency was lower than FrankenPHP's in 14 of the 15 route-rounds; in one (`/users/42`, round 3) it was 15.3 ms against 15.1 ms.
-- **FrankenPHP and PHP-FPM:** FrankenPHP served 1.4× to 2.2× the requests of PHP-FPM, round by round.
+- **pam-leaf and FrankenPHP** both boot Leaf once per worker, and both run each request through the same Leaf method (`App::handleWorkerRequest()`, from FrankenPHP's own loop or from pam-leaf's). What differs is the server around PHP, and its fixed cost per request weighs most on the plain JSON route and least on `/posts`, where building and encoding 50 records takes a larger share. pam-leaf's p99 latency was lower than FrankenPHP's in 14 of the 15 route-rounds; in one (`/posts`, round 2) it was 16.9 ms against 15.8 ms.
+- **The Caddyfile matters:** an earlier version served the app with a bare `php_server`, which looks up the request path on disk before it falls back to `index.php`. With the file server off and `try_files index.php`, FrankenPHP served more requests on every route (median 13,334 → 18,344 req/s on `/`, 9,280 → 11,217 on `/posts`, from [`results/20261224T152330Z.csv`](results/20261224T152330Z.csv) to this run), and the pam-leaf ÷ FrankenPHP median fell from 3.48× to 3.21× on `/` and from 2.23× to 2.10× on `/posts`. The two runs had different background load, so read only the direction; short paired runs (the two Caddyfiles alternating, pam-leaf as control) pointed the same way.
+- **FrankenPHP and PHP-FPM:** FrankenPHP served 1.5× to 2.4× the requests of PHP-FPM, round by round.
 - On every route, pam-leaf's slowest round served more requests per second than either other runtime's fastest round.
-- **Memory:** PHP-FPM uses the least, about 21 MiB for 4 children and nginx, against 38 to 45 MiB for PAM's master, front and 4 workers (part of that is the 36 extra extensions in PAM's PHP, see above). FrankenPHP runs as one process of 117 MiB at the first route; under load it settles near 417 MiB and stays there (4 separate passes of 8 s on `/posts` read 427, 428, 427 and 428 MiB), so it is not growing per request.
+- **Memory:** PHP-FPM uses the least, about 21 MiB for 4 children and nginx, against 38 to 45 MiB for PAM's master, front and 4 workers (part of that is the 36 extra extensions in PAM's PHP, see above). FrankenPHP runs as one process of about 120 MiB at the first route; under load it settles near 420 MiB and stays there (421 to 424 MiB in every later route-round of this run), so it is not growing per request.
 - FrankenPHP runs PHP 8.6.1, the PHP of its official static build; the other two run PHP 8.5.14. No 8.5 build of FrankenPHP 1.14.2 was used. That build is linked against musl; FrankenPHP's [performance docs](https://frankenphp.dev/docs/performance/) say PHP is slower on musl and recommend a glibc build in production, so a glibc build may narrow the gap.
 - The three servers answer each route with the same bytes: the script compares every body with the first runtime's and stops if one differs.
 
-Earlier runs, [`results/20261224T012809Z.csv`](results/20261224T012809Z.csv) (without FrankenPHP) and [`results/20261224T134603Z.csv`](results/20261224T134603Z.csv), gave PHP-FPM and FrankenPHP OPcache without the JIT and with timestamp checks, while `pam start` turns the JIT on in its workers. They are kept as raw data but do not compare like for like.
+Earlier runs, [`results/20261224T012809Z.csv`](results/20261224T012809Z.csv) (without FrankenPHP) and [`results/20261224T134603Z.csv`](results/20261224T134603Z.csv), gave PHP-FPM and FrankenPHP OPcache without the JIT and with timestamp checks, while `pam start` turns the JIT on in its workers. They are kept as raw data but do not compare like for like. [`results/20261224T152330Z.csv`](results/20261224T152330Z.csv) had the same settings as this run but the bare `php_server` Caddyfile described above.

@@ -84,11 +84,11 @@ The same Leaf application, 4 workers, on one machine, with the same OPcache and 
 
 | Route | pam-leaf | FrankenPHP worker mode | nginx + PHP-FPM | p99: pam-leaf / FrankenPHP / PHP-FPM |
 |---|---:|---:|---:|---:|
-| JSON `{"hello":"world"}` | 47,182 req/s | 13,334 req/s | 8,424 req/s | 7.6 / 18.2 / 16.6 ms |
-| Route and query parameters | 36,012 req/s | 13,050 req/s | 6,656 req/s | 7.7 / 17.7 / 21.3 ms |
-| 50 records per request | 20,634 req/s | 9,280 req/s | 5,433 req/s | 11.3 / 21.5 / 25.8 ms |
+| JSON `{"hello":"world"}` | 56,605 req/s | 18,344 req/s | 8,737 req/s | 5.2 / 13.2 / 17.3 ms |
+| Route and query parameters | 40,384 req/s | 14,969 req/s | 7,786 req/s | 6.9 / 15.1 / 19.5 ms |
+| 50 records per request | 22,215 req/s | 11,217 req/s | 6,277 req/s | 7.8 / 17.1 / 24.5 ms |
 
-Medians of 5 rounds on a laptop chip (Intel i7-1255U) that was running other jobs, so read them as ratios on one machine. Round by round, pam-leaf served 3.0× to 4.5× the requests per second of FrankenPHP's worker mode on the JSON route, 2.2× to 3.6× with route and query parameters, and 1.6× to 2.5× with 50 records; against PHP-FPM, 5.0× to 8.4×, 4.4× to 6.6× and 3.0× to 4.2×. pam-leaf and FrankenPHP run each request through the same Leaf code, so the difference between them is the server's own cost per request, which weighs less as a route does more work. Memory goes the other way: about 21 MiB for nginx and PHP-FPM, 45 MiB for PAM, and 117 to 417 MiB for FrankenPHP's single process under load. FrankenPHP ran PHP 8.6.1 (its official static build); the others PHP 8.5.14.
+Medians of 5 rounds on a laptop chip (Intel i7-1255U) that was running other jobs, so read them as ratios on one machine. Round by round, pam-leaf served 2.3× to 3.7× the requests per second of FrankenPHP's worker mode on the JSON route, 2.1× to 2.8× with route and query parameters, and 1.6× to 2.3× with 50 records; against PHP-FPM, 5.4× to 7.1×, 3.6× to 6.4× and 2.8× to 4.8×. pam-leaf and FrankenPHP run each request through the same Leaf code, so the difference between them is the server's own cost per request, which weighs less as a route does more work. Memory goes the other way: about 21 MiB for nginx and PHP-FPM, 45 MiB for PAM, and 120 to 420 MiB for FrankenPHP's single process under load. FrankenPHP ran PHP 8.6.1 (its official static build, which is linked against musl; FrankenPHP's docs recommend a glibc build for production); the others PHP 8.5.14.
 
 ## Known limitations
 
