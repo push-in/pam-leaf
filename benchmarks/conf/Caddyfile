@@ -25,5 +25,10 @@
 
 http://127.0.0.1:@PORT@ {
 	root * @APP@
-	php_server
+	# every route of the app goes through index.php: no static files, and no
+	# file lookup per request (the try_files advice of FrankenPHP's docs/performance.md)
+	php_server {
+		file_server off
+		try_files index.php
+	}
 }
