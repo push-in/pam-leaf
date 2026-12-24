@@ -123,7 +123,7 @@ start_fpm() {
 }
 
 # the Leaf app, with pam-leaf installed the way Composer installs it from Packagist
-mkdir -p "$work/app/pam-leaf" "$work/run" "$RESULTS"
+mkdir -p "$work/app/pam-leaf" "$work/run" "$work/bodies" "$RESULTS"
 tar -C "$package" --exclude=./vendor --exclude=./.git --exclude=./composer.lock --exclude=./benchmarks/results \
     --exclude=./.phpstan-cache --exclude=./.phpunit.cache --exclude=./.pam-runtime -cf - . | tar -C "$work/app/pam-leaf" -xf -
 cp "$bench/app/index.php" "$work/app/index.php"
@@ -184,6 +184,14 @@ for round in $(seq 1 "$ROUNDS"); do
             check=$(curl -s -o "$work/run/body" -w '%{http_code} %{content_type}' "$url")
             if [ "$check" != "200 application/json" ] || ! grep -q '"' "$work/run/body"; then
                 echo "run.sh: $runtime answered $route with '$check': $(head -c 300 "$work/run/body")" >&2
+                exit 1
+            fi
+            # every runtime must answer the same bytes, or the numbers compare different work
+            body="$work/bodies/$(printf '%s' "$route" | md5sum | cut -c1-16)"
+            if [ ! -f "$body" ]; then
+                cp "$work/run/body" "$body"
+            elif ! cmp -s "$body" "$work/run/body"; then
+                echo "run.sh: $runtime answered $route with another body: $(head -c 300 "$work/run/body")" >&2
                 exit 1
             fi
             taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$WARMUP" "$url" > /dev/null

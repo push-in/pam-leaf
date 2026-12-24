@@ -3,6 +3,18 @@
 	auto_https off
 	frankenphp {
 		num_threads @WORKERS@
+		# the values of php.ini, which PHP-FPM gets with -c (FrankenPHP loads no php.ini here)
+		php_ini {
+			memory_limit 128M
+			realpath_cache_size 4096K
+			opcache.enable 1
+			opcache.enable_cli 0
+			opcache.jit disable
+			opcache.validate_timestamps 1
+			display_errors 0
+			log_errors 1
+			expose_php 0
+		}
 		worker {
 			file @APP@/index.php
 			num @WORKERS@

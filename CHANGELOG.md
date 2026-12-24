@@ -9,7 +9,10 @@ All notable changes to PAM Leaf will be documented here.
 - `benchmarks/run.sh`: serves one Leaf application with pam-leaf, FrankenPHP's
   worker mode and nginx + PHP-FPM, and reports req/s, p50 and p99 latency and
   memory (PSS of the whole server). Results and method in
-  `benchmarks/README.md`.
+  `benchmarks/README.md`, now with a FrankenPHP 1.14.2 worker-mode column.
+  The script stops if two runtimes answer a route with different bodies, and
+  FrankenPHP gets the same PHP settings as PHP-FPM (`php_ini` in
+  `benchmarks/conf/Caddyfile`).
 
 ### Changed
 

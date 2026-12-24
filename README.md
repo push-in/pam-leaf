@@ -82,13 +82,13 @@ The rules are the same as for Leaf under FrankenPHP:
 
 The same Leaf application, 4 workers, on one machine ([method, raw data and how to rerun it](benchmarks/README.md)):
 
-| Route | pam-leaf req/s | nginx + PHP-FPM req/s | pam-leaf p99 | PHP-FPM p99 |
+| Route | pam-leaf | FrankenPHP worker mode | nginx + PHP-FPM | p99: pam-leaf / FrankenPHP / PHP-FPM |
 |---|---:|---:|---:|---:|
-| JSON `{"hello":"world"}` | 61,779 | 9,072 | 4.8 ms | 18.1 ms |
-| Route and query parameters | 39,931 | 7,929 | 7.0 ms | 19.8 ms |
-| 50 records per request | 21,953 | 6,718 | 8.4 ms | 20.3 ms |
+| JSON `{"hello":"world"}` | 52,053 req/s | 15,676 req/s | 8,977 req/s | 8.5 / 15.9 / 18.5 ms |
+| Route and query parameters | 42,297 req/s | 12,739 req/s | 7,547 req/s | 9.2 / 17.2 / 19.0 ms |
+| 50 records per request | 20,981 req/s | 9,817 req/s | 5,418 req/s | 11.0 / 20.1 / 26.2 ms |
 
-Medians of 5 rounds on a laptop chip (Intel i7-1255U) that was running other jobs. Round by round, pam-leaf served 4.8× to 7.4× the requests per second of PHP-FPM on the JSON route, 3.5× to 7.1× with route and query parameters, and 2.8× to 3.6× with 50 records; the ratio moves with the load of the machine. The gap comes from booting Leaf once per worker instead of once per request, so it shrinks as a route does more work of its own. PAM uses more memory: about 45 MiB against 20 MiB for nginx and PHP-FPM. A FrankenPHP worker-mode column will follow.
+Medians of 5 rounds on a laptop chip (Intel i7-1255U) that was running other jobs (load average 29), so read them as ratios on one machine. Round by round, pam-leaf served 2.7× to 4.4× the requests per second of FrankenPHP's worker mode on the JSON route, 2.1× to 3.4× with route and query parameters, and 1.6× to 2.5× with 50 records; against PHP-FPM, 4.0× to 6.9×, 3.6× to 7.5× and 2.5× to 5.4×. Both pam-leaf and FrankenPHP boot Leaf once per worker, so the gap to PHP-FPM shrinks as a route does more work of its own. Memory goes the other way: about 20 MiB for nginx and PHP-FPM, 45 MiB for PAM, and 120 to 415 MiB for FrankenPHP's single process under load. FrankenPHP ran PHP 8.6.1 (its official static build); the others PHP 8.5.
 
 ## Known limitations
 
