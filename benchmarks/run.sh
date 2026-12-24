@@ -5,7 +5,8 @@
 #
 #   benchmarks/run.sh
 #
-# Each runtime that has a binary takes part. Environment, with defaults:
+# Each runtime that has a binary takes part; a binary that is set but cannot be
+# run stops the script before anything starts. Environment, with defaults:
 #   PAM_BIN=pam  FRANKENPHP_BIN=  PHP_FPM_BIN=  NGINX_BIN=  WRK_BIN=wrk
 #   WORKERS=4 CONNECTIONS=64 THREADS=2 DURATION=20s WARMUP=5s ROUNDS=3
 #   SERVER_CPUS=0-3 CLIENT_CPUS=4-5   (taskset lists; server and wrk never share a core)
@@ -13,6 +14,11 @@
 #
 # Rounds go runtime after runtime (A B C, A B C, ...) so that a slow moment of
 # the machine does not land on one runtime only; the tables show the median.
+#
+# Before timing, the script reads the PHP settings of a live worker of each
+# runtime (the app's /settings route: OPcache, JIT, timestamp checks, PHP
+# version), writes them to the .env file and stops if the OPcache and JIT
+# settings differ between runtimes.
 set -euo pipefail
 
 bench=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -58,6 +64,8 @@ stop_server() {
 }
 cleanup() { stop_server; rm -rf "$work"; }
 trap cleanup EXIT
+# a signal (Ctrl-C, a timeout) exits through the EXIT trap too, so no server or wrk is left behind
+trap 'exit 130' INT TERM
 
 port_busy() { ss -Htln "sport = :$PORT" | grep -q .; }
 
@@ -122,8 +130,17 @@ start_fpm() {
     server=$!
 }
 
+for bin in PAM_BIN FRANKENPHP_BIN PHP_FPM_BIN NGINX_BIN WRK_BIN; do
+    [ -z "${!bin}" ] || command -v "${!bin}" > /dev/null || {
+        echo "run.sh: $bin=${!bin} is not an executable file or command" >&2
+        exit 1
+    }
+done
+[ -n "$FRANKENPHP_BIN" ] || echo "run.sh: FRANKENPHP_BIN is not set, FrankenPHP is skipped" >&2
+[ -n "$PHP_FPM_BIN" ] && [ -n "$NGINX_BIN" ] || echo "run.sh: PHP_FPM_BIN and NGINX_BIN are not both set, nginx + PHP-FPM is skipped" >&2
+
 # the Leaf app, with pam-leaf installed the way Composer installs it from Packagist
-mkdir -p "$work/app/pam-leaf" "$work/run" "$RESULTS"
+mkdir -p "$work/app/pam-leaf" "$work/run" "$work/bodies" "$work/settings" "$RESULTS"
 tar -C "$package" --exclude=./vendor --exclude=./.git --exclude=./composer.lock --exclude=./benchmarks/results \
     --exclude=./.phpstan-cache --exclude=./.phpunit.cache --exclude=./.pam-runtime -cf - . | tar -C "$work/app/pam-leaf" -xf -
 cp "$bench/app/index.php" "$work/app/index.php"
@@ -161,6 +178,27 @@ echo "round,runtime,route,rps,p50_ms,p99_ms,errors,pss_mib,processes" > "$csv"
     echo "leaf: $(cd "$work/app" && composer show leafs/leaf | sed -n 's/^versions : \* //p')"
 } | tee "$RESULTS/$stamp.env"
 
+# what a live worker of the runtime runs with; the OPcache and JIT part must be
+# the same for every runtime, or the numbers compare different PHP setups
+record_settings() {
+    local file="$work/settings/$1.json"
+    curl -fs -o "$file" "http://127.0.0.1:$PORT/settings" || {
+        echo "run.sh: $1 did not answer /settings" >&2
+        exit 1
+    }
+    echo "settings $1: $(cat "$file")" >> "$RESULTS/$stamp.env"
+    python3 - "$work/settings/${runtimes[0]}.json" "$file" <<'PY' || exit 1
+import json, sys
+keys = ["opcache", "jit", "jit_on", "jit_buffer_size", "validate_timestamps", "memory_limit", "realpath_cache_size"]
+a, b = (json.load(open(f)) for f in sys.argv[1:3])
+if not b["opcache"] or not b["jit_on"]:
+    sys.exit(f"run.sh: {sys.argv[2]}: OPcache or the JIT is off: {b}")
+diff = {k: (a[k], b[k]) for k in keys if a[k] != b[k]}
+if diff:
+    sys.exit(f"run.sh: PHP settings differ from the first runtime's (first, this one): {diff}")
+PY
+}
+
 # wrk's --latency figure, in milliseconds
 to_ms() {
     awk -v v="$1" 'BEGIN {
@@ -177,6 +215,7 @@ for round in $(seq 1 "$ROUNDS"); do
         wait_ready "$runtime"
         pids=("$server")
         [ "$runtime" != fpm ] || pids+=("$(cat "$work/run/fpm.pid")")
+        [ "$round" != 1 ] || record_settings "$runtime"
 
         for route in "${routes[@]}"; do
             url="http://127.0.0.1:$PORT$route"
@@ -184,6 +223,14 @@ for round in $(seq 1 "$ROUNDS"); do
             check=$(curl -s -o "$work/run/body" -w '%{http_code} %{content_type}' "$url")
             if [ "$check" != "200 application/json" ] || ! grep -q '"' "$work/run/body"; then
                 echo "run.sh: $runtime answered $route with '$check': $(head -c 300 "$work/run/body")" >&2
+                exit 1
+            fi
+            # every runtime must answer the same bytes, or the numbers compare different work
+            body="$work/bodies/$(printf '%s' "$route" | md5sum | cut -c1-16)"
+            if [ ! -f "$body" ]; then
+                cp "$work/run/body" "$body"
+            elif ! cmp -s "$body" "$work/run/body"; then
+                echo "run.sh: $runtime answered $route with another body than ${runtimes[0]}: $(head -c 300 "$work/run/body")" >&2
                 exit 1
             fi
             taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$WARMUP" "$url" > /dev/null
@@ -215,4 +262,33 @@ for (route, runtime), rs in cells.items():
     rps = [float(x["rps"]) for x in rs]
     errors = sorted({x["errors"] for x in rs} - {"0"})
     print(f"| `{route}` | {runtime} | {med('rps'):,.0f} | {min(rps):,.0f}–{max(rps):,.0f} | {med('p50_ms'):.2f} | {med('p99_ms'):.2f} | {med('pss_mib'):.1f} | {rs[0]['processes']} | {'; '.join(errors) or 'none'} |")
+
+# req/s of one runtime over another's in the same round: the machine's slow
+# moments hit both sides of a ratio
+runtimes = list(dict.fromkeys(r["runtime"] for r in rows))
+routes = list(dict.fromkeys(r["route"] for r in rows))
+rps = {(r["round"], r["runtime"], r["route"]): float(r["rps"]) for r in rows}
+rounds = list(dict.fromkeys(r["round"] for r in rows))
+pairs = [(a, b) for i, a in enumerate(runtimes) for b in runtimes[i + 1:]]
+if pairs:
+    print()
+    print("| Route | Ratio of req/s | per round | median |")
+    print("|---|---|---|---:|")
+    for route in routes:
+        for a, b in pairs:
+            ratios = [rps[(n, a, route)] / rps[(n, b, route)] for n in rounds if (n, a, route) in rps and (n, b, route) in rps]
+            if ratios:
+                print(f"| `{route}` | {a} ÷ {b} | {', '.join(f'{x:.2f}×' for x in ratios)} | {statistics.median(ratios):.2f}× |")
+PY
+
+echo
+echo "PHP settings read from a live worker of each runtime"
+python3 - "$work/settings" "${runtimes[@]}" <<'PY'
+import json, os, sys
+keys = ["php", "sapi", "opcache", "jit", "jit_on", "jit_buffer_size", "validate_timestamps", "memory_limit", "realpath_cache_size", "extensions"]
+data = {r: json.load(open(os.path.join(sys.argv[1], r + ".json"))) for r in sys.argv[2:]}
+print("| Setting | " + " | ".join(data) + " |")
+print("|---|" + "---|" * len(data))
+for k in keys:
+    print(f"| `{k}` | " + " | ".join(str(d[k]).lower() if isinstance(d[k], bool) else str(d[k]) for d in data.values()) + " |")
 PY
