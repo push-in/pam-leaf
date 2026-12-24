@@ -197,7 +197,7 @@ final class Worker
         $request = \sprintf('%s %s', self::server('REQUEST_METHOD', 'GET'), self::server('REQUEST_URI', '/'));
         \error_log('pam-leaf: the response of '.$request
             .' was written past PAM\'s output buffers and is lost; it was answered with 500. '
-            .'Routes cannot wait on PAM async APIs (Pam\\Async, Pam\\Http\\Client) yet: see "Known limitations" in the pam-leaf README.');
+            .'Before PAM 2.2.43, routes cannot wait on PAM async APIs (Pam\\Async, Pam\\Http\\Client): upgrade PAM, or see "Known limitations" in the pam-leaf README.');
 
         if (\headers_sent()) {
             return;
