@@ -5,3 +5,4 @@
 /phpstan.neon export-ignore
 /phpunit.xml export-ignore
 /CONTRIBUTING.md export-ignore
+/benchmarks export-ignore

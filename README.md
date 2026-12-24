@@ -78,6 +78,18 @@ The rules are the same as for Leaf under FrankenPHP:
 - **Deferred work runs before PAM writes the response, not after.** PAM sends the response once the worker's handler returns, so `app()->defer()` adds its time to the request. Keep it short, or move slow work to a queue.
 - A body echoed without a `Content-Type` gets PHP's `default_mimetype` and `default_charset` (`text/html; charset=UTF-8`), as under PHP-FPM.
 
+## Performance
+
+The same Leaf application, 4 workers, on one machine ([method, raw data and how to rerun it](benchmarks/README.md)):
+
+| Route | pam-leaf req/s | nginx + PHP-FPM req/s | pam-leaf p99 | PHP-FPM p99 |
+|---|---:|---:|---:|---:|
+| JSON `{"hello":"world"}` | 61,779 | 9,072 | 4.8 ms | 18.1 ms |
+| Route and query parameters | 39,931 | 7,929 | 7.0 ms | 19.8 ms |
+| 50 records per request | 21,953 | 6,718 | 8.4 ms | 20.3 ms |
+
+Medians of 5 rounds on a laptop chip (Intel i7-1255U) that was running other jobs. Round by round, pam-leaf served 4.8× to 7.4× the requests per second of PHP-FPM on the JSON route, 3.5× to 7.1× with route and query parameters, and 2.8× to 3.6× with 50 records; the ratio moves with the load of the machine. The gap comes from booting Leaf once per worker instead of once per request, so it shrinks as a route does more work of its own. PAM uses more memory: about 45 MiB against 20 MiB for nginx and PHP-FPM. A FrankenPHP worker-mode column will follow.
+
 ## Known limitations
 
 - **With PAM before 2.2.43, a route cannot wait on a PAM async API** (`Pam\Async\delay()`, `Pam\Http\Client`, anything that suspends the request). While the request is suspended, those PAM releases take away the output buffers opened by PHP code, pam-leaf's included, and Leaf's `send()` then writes the body past PAM. The response is lost. pam-leaf answers `500 Internal Server Error` and logs `pam-leaf: the response of GET /… was written past PAM's output buffers`. It never answers an empty `200`. The body itself shows up in the worker's output. Blocking calls work: `curl_exec()`, `file_get_contents()`, PDO, `usleep()`. The same happens to a route that ends every output buffer itself before writing (`while (ob_get_level() > 0) ob_end_clean();`, as some download code does). PAM 2.2.43 keeps those buffers across the suspension and takes output written past them into the body; pam-leaf detects it and sends the body as written, so both cases work there.
