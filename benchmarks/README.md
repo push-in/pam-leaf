@@ -5,7 +5,7 @@
 | Runtime | How the app runs |
 |---|---|
 | pam-leaf | `pam vendor/bin/pam-leaf start --workers 4`, PAM's own PHP 8.5 |
-| FrankenPHP | worker mode with 4 workers ([`conf/Caddyfile`](conf/Caddyfile)), Leaf's own FrankenPHP loop; its official static build, PHP 8.6.1. FrankenPHP raises the thread count to 8 (its log: `total_threads 8, worker_threads 4`), and the 4 workers serve every request |
+| FrankenPHP | worker mode with 4 workers ([`conf/Caddyfile`](conf/Caddyfile)), Leaf's own FrankenPHP loop; `php_server` with the file server off and `try_files index.php`, so no request pays for a file lookup, as its [performance docs](https://frankenphp.dev/docs/performance/) advise; its official static build, linked against musl (see below), PHP 8.6.1. FrankenPHP raises the thread count to 8 (its log: `total_threads 8, worker_threads 4`), and the 4 workers serve every request |
 | nginx + PHP-FPM | `pm = static` with 4 children over a Unix socket ([`conf/`](conf)), PHP 8.5 built from php.net |
 
 All of them run the same `vendor/` directory: Leaf 5.2.0 with the worker-runtime patch pam-leaf needs (it does not touch the classic request cycle PHP-FPM uses). All three get the PHP settings a `pam start` worker runs with: OPcache on, the tracing JIT with a 128 MiB buffer, no timestamp checks ([`conf/php.ini`](conf/php.ini) for PHP-FPM, `php_ini` in [`conf/Caddyfile`](conf/Caddyfile) for FrankenPHP, which loads no php.ini). `pam start` sets those in its workers itself (`pamc_enable_server_opcache` in PAM's `c/src/start.c`).
@@ -70,7 +70,7 @@ Ratios of req/s within each round (the script prints them):
 - **FrankenPHP and PHP-FPM:** FrankenPHP served 1.4× to 2.2× the requests of PHP-FPM, round by round.
 - On every route, pam-leaf's slowest round served more requests per second than either other runtime's fastest round.
 - **Memory:** PHP-FPM uses the least, about 21 MiB for 4 children and nginx, against 38 to 45 MiB for PAM's master, front and 4 workers (part of that is the 36 extra extensions in PAM's PHP, see above). FrankenPHP runs as one process of 117 MiB at the first route; under load it settles near 417 MiB and stays there (4 separate passes of 8 s on `/posts` read 427, 428, 427 and 428 MiB), so it is not growing per request.
-- FrankenPHP runs PHP 8.6.1, the PHP of its official static build; the other two run PHP 8.5.14. No 8.5 build of FrankenPHP 1.14.2 was used.
+- FrankenPHP runs PHP 8.6.1, the PHP of its official static build; the other two run PHP 8.5.14. No 8.5 build of FrankenPHP 1.14.2 was used. That build is linked against musl; FrankenPHP's [performance docs](https://frankenphp.dev/docs/performance/) say PHP is slower on musl and recommend a glibc build in production, so a glibc build may narrow the gap.
 - The three servers answer each route with the same bytes: the script compares every body with the first runtime's and stops if one differs.
 
 Earlier runs, [`results/20261224T012809Z.csv`](results/20261224T012809Z.csv) (without FrankenPHP) and [`results/20261224T134603Z.csv`](results/20261224T134603Z.csv), gave PHP-FPM and FrankenPHP OPcache without the JIT and with timestamp checks, while `pam start` turns the JIT on in its workers. They are kept as raw data but do not compare like for like.
