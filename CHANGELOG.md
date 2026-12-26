@@ -19,6 +19,10 @@ All notable changes to PAM Leaf will be documented here.
 
 ### Changed
 
+- README: `pam leaf:start` needs a `pam.json` with `"type": 5` in the Leaf
+  project, because PAM does not recognise a Leaf project on its own. The
+  README now shows that file; it used to say any `pam.json` was enough, and
+  with `{}` or a manifest without `type` the command failed with `PAM-E001`.
 - Routes can wait on PAM async APIs (`Pam\Async\delay()`, `Pam\Http\Client`)
   with PAM 2.2.43 or newer, which keeps the request's output buffers across
   the wait; pam-leaf already sent the body as written on such a PAM. The
