@@ -33,7 +33,7 @@ vendor/bin/pam-leaf start --workers 4 --port 8000
 
 Without PHP on the host, `pam vendor/bin/pam-leaf start` runs the command with PAM's PHP.
 
-The command becomes a foreground `pam start` cluster (it hands its process to PAM with `pcntl_exec()`), so `Ctrl+C` or a `SIGTERM` to its PID stops every worker. Without `pcntl`, it refuses to start rather than leave PAM serving after a `SIGTERM`; `pam vendor/bin/pam-leaf start` runs it on PAM's PHP, which has `pcntl`. `SIGHUP` to the PAM master replaces the workers without dropping requests. In a project PAM recognises (one with a `pam.json`), the command is also `pam leaf:start`.
+The command becomes a foreground `pam start` cluster (it hands its process to PAM with `pcntl_exec()`), so `Ctrl+C` or a `SIGTERM` to its PID stops every worker. Without `pcntl`, it refuses to start rather than leave PAM serving after a `SIGTERM`; `pam vendor/bin/pam-leaf start` runs it on PAM's PHP, which has `pcntl`. `SIGHUP` to the PAM master replaces the workers without dropping requests.
 
 | Option | Default | |
 |---|---|---|
@@ -43,6 +43,20 @@ The command becomes a foreground `pam start` cluster (it hands its process to PA
 | `--entry FILE` | `index.php` | Entry script that ends with `app()->run()` |
 
 Any other option goes to `pam start` unchanged, for example `--max-requests 1000` or `--admin-address 127.0.0.1:3010`. See `pam start --help`.
+
+The package also registers the command as `pam leaf:start`. PAM lists package commands only inside a PAM project, and it does not recognise a Leaf project on its own yet, so add a `pam.json` with `type` 5 (a plain [PAM Runtime project](https://pamphp.com/reference/configuration/#pamjson)) next to `composer.json`:
+
+```json
+{
+    "$schema": "https://pamphp.com/schemas/pam.schema.json",
+    "name": "my-leaf-app",
+    "schema": 1,
+    "type": 5,
+    "version": "0.1.0"
+}
+```
+
+`pam leaf:start --workers 4 --port 8000` then runs `vendor/bin/pam-leaf start --workers 4 --port 8000`.
 
 ## Production
 
