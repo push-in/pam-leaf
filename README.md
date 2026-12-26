@@ -80,15 +80,15 @@ The rules are the same as for Leaf under FrankenPHP:
 
 ## Performance
 
-The same Leaf application, 4 workers, on one machine, with the same OPcache and JIT settings in all three runtimes (those of a `pam start` worker: tracing JIT, no timestamp checks; [method, raw data, the settings read from each runtime and how to rerun it](benchmarks/README.md)):
+The same Leaf application, 4 workers, on one machine, with the same OPcache and JIT settings in all three runtimes (those of a `pam start` worker: tracing JIT, no timestamp checks), and FrankenPHP set up as its performance docs advise for a worker-only app (the worker inside `php_server` with `match *`, no file server; [method, raw data, the settings read from each runtime and how to rerun it](benchmarks/README.md)):
 
 | Route | pam-leaf | FrankenPHP worker mode | nginx + PHP-FPM | p99: pam-leaf / FrankenPHP / PHP-FPM |
 |---|---:|---:|---:|---:|
-| JSON `{"hello":"world"}` | 56,605 req/s | 18,344 req/s | 8,737 req/s | 5.2 / 13.2 / 17.3 ms |
-| Route and query parameters | 40,384 req/s | 14,969 req/s | 7,786 req/s | 6.9 / 15.1 / 19.5 ms |
-| 50 records per request | 22,215 req/s | 11,217 req/s | 6,277 req/s | 7.8 / 17.1 / 24.5 ms |
+| JSON `{"hello":"world"}` | 65,292 req/s | 26,415 req/s | 11,025 req/s | 3.6 / 8.1 / 15.0 ms |
+| Route and query parameters | 43,368 req/s | 20,519 req/s | 8,537 req/s | 4.6 / 9.7 / 14.2 ms |
+| 50 records per request | 22,424 req/s | 14,024 req/s | 6,774 req/s | 6.4 / 12.0 / 15.1 ms |
 
-Medians of 5 rounds on a laptop chip (Intel i7-1255U) that was running other jobs, so read them as ratios on one machine. Round by round, pam-leaf served 2.3× to 3.7× the requests per second of FrankenPHP's worker mode on the JSON route, 2.1× to 2.8× with route and query parameters, and 1.6× to 2.3× with 50 records; against PHP-FPM, 5.4× to 7.1×, 3.6× to 6.4× and 2.8× to 4.8×. pam-leaf and FrankenPHP run each request through the same Leaf code, so the difference between them is the server's own cost per request, which weighs less as a route does more work. Memory goes the other way: about 21 MiB for nginx and PHP-FPM, 45 MiB for PAM, and 120 to 420 MiB for FrankenPHP's single process under load. FrankenPHP ran PHP 8.6.1 (its official static build, which is linked against musl; FrankenPHP's docs recommend a glibc build for production); the others PHP 8.5.14.
+Medians of 5 rounds on a laptop chip (Intel i7-1255U) that was running other jobs, so read them as ratios on one machine. Round by round, pam-leaf served 1.8× to 3.1× the requests per second of FrankenPHP's worker mode on the JSON route, 1.4× to 2.3× with route and query parameters, and 1.25× to 1.75× with 50 records; against PHP-FPM, 4.7× to 7.2×, 3.1× to 6.2× and 2.4× to 3.7×. pam-leaf and FrankenPHP run each request through the same Leaf code, so the difference between them is the server's own cost per request, which weighs less as a route does more work. Memory goes the other way: about 21 MiB for nginx and PHP-FPM, 45 MiB for PAM, and 130 to 430 MiB for FrankenPHP's single process under load. FrankenPHP ran PHP 8.6.1 (its official static build, which is linked against musl; FrankenPHP's docs recommend a glibc build for production); the others PHP 8.5.14.
 
 ## Known limitations
 

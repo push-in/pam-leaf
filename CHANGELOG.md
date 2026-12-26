@@ -24,6 +24,13 @@ All notable changes to PAM Leaf will be documented here.
   the wait; pam-leaf already sent the body as written on such a PAM. The
   README's "Known limitations" and the `500` log line now name PAM 2.2.43 as
   the fix instead of calling the limitation unfixed.
+- Benchmark: FrankenPHP now runs with the worker inside `php_server` and
+  `match *` (`benchmarks/conf/Caddyfile`), the setup its performance docs show
+  for an app served by one worker script. The previous `try_files index.php`
+  setup opened the script file on every request and made FrankenPHP look
+  slower than it is. README and `benchmarks/README.md` carry the new run
+  (20261226T155313Z): pam-leaf ÷ FrankenPHP is 1.25× to 3.1× round by round,
+  down from 1.6× to 3.7×.
 
 ## 0.1.0 - 2026-12-21
 
