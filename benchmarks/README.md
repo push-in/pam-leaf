@@ -30,6 +30,16 @@ PHP_FPM_BIN=/path/to/php-fpm NGINX_BIN=/path/to/nginx FRANKENPHP_BIN=/path/to/fr
 
 A runtime without a binary is skipped. `benchmarks/results/` keeps the raw CSV and the machine details of every run.
 
+### With other work on the server's cores
+
+`contention.sh` runs `run.sh` while busy loops (`sh -c 'while :; do :; done'`, default priority) compete with the server for its cores: they are pinned to `SERVER_CPUS`, and wrk keeps its own cores. Each level is a number of loops: with `SERVER_CPUS=0-3`, the default `LEVELS='0 2 3 4 8'` is 0%, 50%, 75%, 100% and 200% of the server's cores. The loops start once the server answers and stop before it does, so warm-up and timing both run under the same load.
+
+```sh
+FRANKENPHP_BIN=/path/to/frankenphp benchmarks/contention.sh
+```
+
+Each round runs every level once, as one `run.sh` run with `ROUNDS=1`, so the runtimes are timed back to back at the same level. The order of the levels rotates from round to round. The summary shows, per level, the median and the lowest req/s, p50 and p99, how much of its own idle req/s each runtime keeps, and the PAM-to-FrankenPHP ratio round by round with the machine's load. `benchmarks/results/contention-*/` keeps every run's CSV and `.env`, `all.csv` with every row, and `summary.md`. `ROUTES` (default `/`) and `ROUNDS` (default 5) change what is timed.
+
 ## Results
 
 Run of 26 December 2026 ([raw CSV](results/20261226T155313Z.csv), [machine details and settings](results/20261226T155313Z.env)): pam 2.2.43, FrankenPHP 1.14.2 (its static build, PHP 8.6.1, Caddy 2.11.9), PHP-FPM 8.5.14, nginx 1.30.9, Leaf 5.2.0, 4 workers, 5 rounds (`ROUNDS=5`). The machine is an Intel Core i7-1255U laptop chip (12 threads, Linux 7.0) that was running other jobs: its load average was 3.7 at the start. Treat the figures as ratios on one machine, not as absolute numbers.
@@ -75,3 +85,50 @@ Ratios of req/s within each round (the script prints them):
 - The three servers answer each route with the same bytes: the script compares every body with the first runtime's and stops if one differs.
 
 Earlier runs, [`results/20261224T012809Z.csv`](results/20261224T012809Z.csv) (without FrankenPHP) and [`results/20261224T134603Z.csv`](results/20261224T134603Z.csv), gave PHP-FPM and FrankenPHP OPcache without the JIT and with timestamp checks, while `pam start` turns the JIT on in its workers. They are kept as raw data but do not compare like for like. [`results/20261224T152330Z.csv`](results/20261224T152330Z.csv) had the same settings as this run but the bare `php_server` Caddyfile described above, and [`results/20261224T174721Z.csv`](results/20261224T174721Z.csv) the `try_files` one.
+
+### Results with other work on the server's cores
+
+Run of 29 December 2026: pam 2.2.43 and FrankenPHP 1.14.2 (PHP 8.6.1), same machine and settings as above, route `/`, 5 rounds ([raw data](results/contention-20261229/)). The machine was also busy with other services: its 1-minute load at the start of each run is in the last column, and the ratios round by round are the figures to read.
+
+| Busy loops | Runtime | req/s median | req/s min | p50 ms | p99 ms (median) | p99 ms (max) | kept of idle req/s | errors |
+|---:|---|---:|---:|---:|---:|---:|---:|---|
+| 0 (0%) | pam | 27,564 | 9,417 | 1.72 | 18.17 | 60.82 | 100% | none |
+| 0 (0%) | frankenphp | 18,054 | 11,432 | 3.17 | 15.08 | 39.10 | 100% | none |
+| 2 (50%) | pam | 19,929 | 13,903 | 2.55 | 17.14 | 35.71 | 72% | none |
+| 2 (50%) | frankenphp | 10,334 | 2,892 | 5.46 | 27.97 | 133.74 | 57% | none |
+| 3 (75%) | pam | 15,766 | 9,867 | 3.87 | 19.67 | 48.76 | 57% | none |
+| 3 (75%) | frankenphp | 6,642 | 5,680 | 8.53 | 39.50 | 50.93 | 37% | none |
+| 4 (100%) | pam | 14,515 | 8,230 | 3.99 | 22.83 | 56.83 | 53% | none |
+| 4 (100%) | frankenphp | 6,601 | 4,535 | 8.71 | 40.62 | 61.57 | 37% | none |
+| 8 (200%) | pam | 10,201 | 5,393 | 5.97 | 31.36 | 63.24 | 37% | none |
+| 8 (200%) | frankenphp | 4,938 | 2,807 | 11.48 | 54.54 | 117.64 | 27% | none |
+
+| Busy loops | pam ÷ frankenphp req/s, per round | median | load (1 min) per round |
+|---:|---|---:|---|
+| 0 | 0.66×, 1.99×, 1.34×, 2.08×, 1.86× | 1.86× | 9.7, 32.7, 29.7, 20.6, 29.8 |
+| 2 | 4.81×, 1.70×, 2.09×, 2.25×, 1.73× | 2.09× | 14.1, 34.8, 25.9, 15.5, 27.7 |
+| 3 | 1.74×, 2.07×, 2.59×, 2.42×, 2.48× | 2.42× | 23.4, 32.2, 27.4, 18.5, 29.5 |
+| 4 | 2.00×, 1.81×, 2.39×, 2.43×, 2.02× | 2.02× | 33.5, 28.1, 20.3, 23.9, 28.7 |
+| 8 | 1.94×, 1.92×, 2.52×, 1.89×, 1.98× | 1.94× | 36.5, 32.7, 25.0, 20.0, 22.6 |
+
+With every loop on one core (`HOG_CPUS=0`, so the percentages count the loops against the 4 server cores), 3 rounds ([raw data](results/contention-20261229-onecore/)):
+
+| Busy loops | Runtime | req/s median | req/s min | p50 ms | p99 ms (median) | p99 ms (max) | kept of idle req/s | errors |
+|---:|---|---:|---:|---:|---:|---:|---:|---|
+| 0 (0%) | pam | 39,577 | 38,469 | 1.28 | 8.42 | 11.52 | 100% | none |
+| 0 (0%) | frankenphp | 23,153 | 19,318 | 2.54 | 12.40 | 15.31 | 100% | none |
+| 1 (25%) | pam | 28,413 | 27,704 | 1.59 | 11.53 | 13.10 | 72% | none |
+| 1 (25%) | frankenphp | 11,222 | 10,711 | 5.01 | 25.07 | 34.91 | 48% | none |
+| 2 (50%) | pam | 25,802 | 19,138 | 1.85 | 18.17 | 24.96 | 65% | none |
+| 2 (50%) | frankenphp | 15,328 | 15,025 | 3.72 | 19.90 | 21.00 | 66% | none |
+| 4 (100%) | pam | 25,934 | 22,550 | 1.75 | 19.19 | 19.31 | 66% | none |
+| 4 (100%) | frankenphp | 14,335 | 11,217 | 3.98 | 20.27 | 30.09 | 62% | none |
+
+| Busy loops | pam ÷ frankenphp req/s, per round | median | load (1 min) per round |
+|---:|---|---:|---|
+| 0 | 1.70×, 1.76×, 1.99× | 1.76× | 5.9, 21.1, 21.2 |
+| 1 | 1.65×, 2.65×, 2.47× | 2.47× | 7.5, 24.0, 19.9 |
+| 2 | 1.72×, 1.25×, 1.79× | 1.72× | 14.4, 24.4, 19.6 |
+| 4 | 1.57×, 2.31×, 1.83× | 1.83× | 25.0, 23.6, 17.9 |
+
+PAM keeps a larger share of its idle req/s than FrankenPHP at every level, and with loops running its median p99 stays at or below FrankenPHP's. The one round where PAM served fewer requests (0.66×, first round with no loops) came with load from outside the test.

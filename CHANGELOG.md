@@ -16,6 +16,9 @@ All notable changes to PAM Leaf will be documented here.
   them no JIT, so its ratios mixed runtimes with and without it. The script
   now reads the settings of a live worker of each runtime, records them and
   stops if they differ, and stops the servers on Ctrl-C or SIGTERM.
+- `benchmarks/contention.sh`: times the runtimes while busy loops compete
+  for the server's cores (0% to 200% of them), and reports how much of its
+  idle req/s each runtime keeps. `run.sh` takes `HOGS` and `ROUTES` for it.
 
 ### Changed
 
