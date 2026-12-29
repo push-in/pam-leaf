@@ -11,6 +11,11 @@
 #   WORKERS=4 CONNECTIONS=64 THREADS=2 DURATION=20s WARMUP=5s ROUNDS=3
 #   SERVER_CPUS=0-3 CLIENT_CPUS=4-5   (taskset lists; server and wrk never share a core)
 #   PORT=18480 RESULTS=benchmarks/results
+#   ROUTES='/ /users/42?fields=name,email /posts?page=3'   (space-separated)
+#   WRK_HEADER=   one extra request header for wrk, e.g. 'Connection: close'
+#   HOGS=0   CPU-bound loops pinned to SERVER_CPUS while each runtime is timed:
+#            another job competing with the server for its cores
+#   HOG_CPUS=$SERVER_CPUS   where the loops run (one core: uneven contention)
 #
 # Rounds go runtime after runtime (A B C, A B C, ...) so that a slow moment of
 # the machine does not land on one runtime only; the tables show the median.
@@ -39,10 +44,17 @@ SERVER_CPUS=${SERVER_CPUS:-0-3}
 CLIENT_CPUS=${CLIENT_CPUS:-4-5}
 PORT=${PORT:-18480}
 RESULTS=${RESULTS:-$bench/results}
+ROUTES=${ROUTES:-/ /users/42?fields=name,email /posts?page=3}
+HOGS=${HOGS:-0}
+WRK_HEADER=${WRK_HEADER:-}
+HOG_CPUS=${HOG_CPUS:-$SERVER_CPUS}
 
-routes=('/' '/users/42?fields=name,email' '/posts?page=3')
+read -r -a routes <<< "$ROUTES"
+wrk_header=()
+[ -z "$WRK_HEADER" ] || wrk_header=(-H "$WRK_HEADER")
 work=$(mktemp -d)
 server=
+hogs=()
 
 stop_server() {
     [ -n "$server" ] || return 0
@@ -62,7 +74,21 @@ stop_server() {
     echo "run.sh: port $PORT still in use after stopping the server" >&2
     exit 1
 }
-cleanup() { stop_server; rm -rf "$work"; }
+# busy loops at the default priority, on the server's cores (wrk keeps its own)
+start_hogs() {
+    local _
+    for _ in $(seq 1 "$HOGS"); do
+        taskset -c "$HOG_CPUS" sh -c 'while :; do :; done' &
+        hogs+=("$!")
+    done
+}
+stop_hogs() {
+    [ "${#hogs[@]}" -gt 0 ] || return 0
+    kill -TERM "${hogs[@]}" 2>/dev/null || true
+    wait "${hogs[@]}" 2>/dev/null || true
+    hogs=()
+}
+cleanup() { stop_hogs; stop_server; rm -rf "$work"; }
 trap cleanup EXIT
 # a signal (Ctrl-C, a timeout) exits through the EXIT trap too, so no server or wrk is left behind
 trap 'exit 130' INT TERM
@@ -170,6 +196,8 @@ echo "round,runtime,route,rps,p50_ms,p99_ms,errors,pss_mib,processes" > "$csv"
     echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)"
     echo "server cpus: $SERVER_CPUS, wrk cpus: $CLIENT_CPUS"
     echo "workers: $WORKERS, wrk: -t$THREADS -c$CONNECTIONS -d$DURATION, warmup $WARMUP, rounds $ROUNDS"
+    echo "hogs: $HOGS busy loops on cpus $HOG_CPUS while timing"
+    [ -z "$WRK_HEADER" ] || echo "wrk header: $WRK_HEADER"
     echo "pam: $("$PAM_BIN" --version)"
     [ -z "$FRANKENPHP_BIN" ] || echo "frankenphp: $("$FRANKENPHP_BIN" version)"
     [ -z "$PHP_FPM_BIN" ] || echo "php-fpm: $("$PHP_FPM_BIN" -v | head -1)"
@@ -216,6 +244,7 @@ for round in $(seq 1 "$ROUNDS"); do
         pids=("$server")
         [ "$runtime" != fpm ] || pids+=("$(cat "$work/run/fpm.pid")")
         [ "$round" != 1 ] || record_settings "$runtime"
+        start_hogs
 
         for route in "${routes[@]}"; do
             url="http://127.0.0.1:$PORT$route"
@@ -233,8 +262,8 @@ for round in $(seq 1 "$ROUNDS"); do
                 echo "run.sh: $runtime answered $route with another body than ${runtimes[0]}: $(head -c 300 "$work/run/body")" >&2
                 exit 1
             fi
-            taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$WARMUP" "$url" > /dev/null
-            out=$(taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$DURATION" --latency "$url")
+            taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$WARMUP" "${wrk_header[@]}" "$url" > /dev/null
+            out=$(taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$DURATION" --latency "${wrk_header[@]}" "$url")
             rps=$(awk '/^Requests\/sec:/ {print $2}' <<< "$out")
             p50=$(to_ms "$(awk '$1 == "50%" {print $2}' <<< "$out")")
             p99=$(to_ms "$(awk '$1 == "99%" {print $2}' <<< "$out")")
@@ -243,6 +272,7 @@ for round in $(seq 1 "$ROUNDS"); do
             procs=$(for root in "${pids[@]}"; do tree "$root"; done | sort -u | wc -l)
             echo "$round,$runtime,\"$route\",$rps,$p50,$p99,${errors:-0},$pss,$procs" | tee -a "$csv"
         done
+        stop_hogs
         stop_server
     done
 done
