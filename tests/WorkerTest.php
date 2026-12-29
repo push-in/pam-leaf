@@ -22,7 +22,8 @@ final class WorkerTest extends TestCase
         $report = $this->serve([['GET', '/login/ada'], ['GET', '/me'], ['GET', '/?q=1'], ['GET', '/']]);
 
         self::assertNull($report['reason']);
-        self::assertSame('embed', $report['sapi']);
+        // `pam` in pam start workers after PAM 2.2.44, `embed` before
+        self::assertContains($report['sapi'], ['embed', 'pam']);
         self::assertSame(['me' => 'ada'], $this->json($report, 0));
         // the reset Leaf modules register runs before every request
         self::assertSame(['me' => null], $this->json($report, 1));
