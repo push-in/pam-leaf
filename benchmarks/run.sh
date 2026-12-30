@@ -93,6 +93,7 @@ stop_server() {
 # busy loops at the default priority, on the server's cores (wrk keeps its own)
 start_hogs() {
     local _
+    [ "$HOGS" -gt 0 ] || return 0  # BSD seq 1 0 counts down: 1 0
     for _ in $(seq 1 "$HOGS"); do
         ${on_hogs[@]+"${on_hogs[@]}"} sh -c 'while :; do :; done' &
         hogs+=("$!")
