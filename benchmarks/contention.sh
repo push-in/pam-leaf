@@ -16,6 +16,9 @@
 # A round of one level is one run.sh run with ROUNDS=1, so the runtimes are
 # timed back to back at the same level; rotating the levels from round to round
 # keeps a busy moment of the machine from landing on one level only.
+#
+# On macOS (no per-process CPU affinity) the loops are not pinned: they compete
+# for every core, and the percentages are of all the machine's cores.
 set -euo pipefail
 
 bench=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -26,6 +29,13 @@ export ROUTES=${ROUTES:-/}
 OUT=${OUT:-$bench/results/contention-$(date -u +%Y%m%dT%H%M%SZ)}
 
 read -r -a levels <<< "$LEVELS"
+if [ "$(uname -s)" = Darwin ]; then
+    load_1m() { sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1}'; }
+    cpus="0-$(( $(sysctl -n hw.ncpu) - 1 ))" where="machine cores, not pinned"
+else
+    load_1m() { cut -d' ' -f1 /proc/loadavg; }
+    cpus=${SERVER_CPUS:-0-3} where="server cores"
+fi
 mkdir -p "$OUT"
 echo "round,level,load_1m,csv" > "$OUT/runs.csv"
 
@@ -33,22 +43,23 @@ for round in $(seq 1 "$ROUNDS"); do
     shift_by=$(( (round - 1) % ${#levels[@]} ))
     order=("${levels[@]:shift_by}" "${levels[@]:0:shift_by}")
     for level in "${order[@]}"; do
-        load=$(cut -d' ' -f1 /proc/loadavg)
+        load=$(load_1m)
         echo "== round $round, $level busy loops (load $load)" >&2
         HOGS=$level ROUNDS=1 RESULTS="$OUT/hogs-$level" "$bench/run.sh" > "$OUT/run-$round-$level.log" 2>&1 || {
             echo "contention.sh: run.sh failed in round $round at level $level; log:" >&2
             tail -20 "$OUT/run-$round-$level.log" >&2
             exit 1
         }
-        csv=$(find "$OUT/hogs-$level" -name '*.csv' -newer "$OUT/runs.csv" -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2)
+        # the run's CSV: the newest one of the level (run.sh names them by UTC second)
+        csv=$(find "$OUT/hogs-$level" -name '*.csv' -newer "$OUT/runs.csv" | sort | tail -1)
         echo "$round,$level,$load,${csv#"$OUT"/}" >> "$OUT/runs.csv"
         touch "$OUT/runs.csv"
     done
 done
 
-python3 - "$OUT" "${SERVER_CPUS:-0-3}" <<'PY' | tee "$OUT/summary.md"
+python3 - "$OUT" "$cpus" "$where" <<'PY' | tee "$OUT/summary.md"
 import csv, os, statistics, sys
-out, cpus = sys.argv[1], sys.argv[2]
+out, cpus, where = sys.argv[1], sys.argv[2], sys.argv[3]
 cores = sum(int(b) - int(a) + 1 for a, _, b in (p.partition("-") if "-" in p else (p, "", p) for p in cpus.split(",")))
 rows = []
 for run in csv.DictReader(open(os.path.join(out, "runs.csv"))):
@@ -65,7 +76,7 @@ med = statistics.median
 def cell(route, runtime, level):
     return [r for r in rows if r["route"] == route and r["runtime"] == runtime and r["level"] == level]
 for route in routes:
-    print(f"### `{route}`, {cores} server cores\n")
+    print(f"### `{route}`, {cores} {where}\n")
     print("| Busy loops | Runtime | req/s median | req/s min | p50 ms | p99 ms (median) | p99 ms (max) | kept of idle req/s | errors |")
     print("|---:|---|---:|---:|---:|---:|---:|---:|---|")
     for level in levels:
