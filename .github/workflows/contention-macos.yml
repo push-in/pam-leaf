@@ -1,0 +1,92 @@
+name: Contention benchmark (macOS)
+
+# Runs benchmarks/contention.sh on a macOS runner: pam-leaf against
+# FrankenPHP's worker mode while busy loops compete for the machine's cores.
+# Manual only; a shared CI machine gives ratios, not absolute numbers.
+on:
+  workflow_dispatch:
+    inputs:
+      levels:
+        description: Busy-loop levels (LEVELS)
+        default: '0 2 3 4 8'
+        type: string
+      rounds:
+        description: Rounds (ROUNDS)
+        default: '5'
+        type: string
+      routes:
+        description: Routes (ROUTES, space-separated)
+        default: '/'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contention-macos
+  cancel-in-progress: false
+
+jobs:
+  contention:
+    name: contention.sh on macOS arm64
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      # pam-v<pam>-macos-arm64.tar.gz.sha256 of that release; bump both together
+      PAM_VERSION: 2.2.46
+      PAM_SHA256: de771903042c6cbd14b7933e79497ede16a863f8d5f9d489114d6ddb1dead3d5
+      # frankenphp-mac-arm64 of that release (the asset's digest on GitHub)
+      FRANKENPHP_VERSION: 1.14.2
+      FRANKENPHP_SHA256: 15706a330ec1535ed7279a13e83e526baaccba13cb220d6c3b7a66648a3a3558
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          coverage: none
+          tools: composer:v2
+
+      - name: Install wrk
+        run: brew install wrk
+
+      - name: Install PAM and FrankenPHP
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          name="pam-v${PAM_VERSION}-macos-arm64"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$name.tar.gz" \
+            "https://github.com/push-in/pam/releases/download/v${PAM_VERSION}/$name.tar.gz"
+          echo "${PAM_SHA256}  $name.tar.gz" | shasum -a 256 --check --strict
+          tar -xzf "$name.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o frankenphp \
+            "https://github.com/php/frankenphp/releases/download/v${FRANKENPHP_VERSION}/frankenphp-mac-arm64"
+          echo "${FRANKENPHP_SHA256}  frankenphp" | shasum -a 256 --check --strict
+          chmod +x frankenphp
+          echo "PAM_BIN=$RUNNER_TEMP/$name/bin/pam" >> "$GITHUB_ENV"
+          echo "FRANKENPHP_BIN=$RUNNER_TEMP/frankenphp" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/$name/bin/pam" --version
+          "$RUNNER_TEMP/frankenphp" version
+
+      - name: contention.sh
+        env:
+          LEVELS: ${{ inputs.levels }}
+          ROUNDS: ${{ inputs.rounds }}
+          ROUTES: ${{ inputs.routes }}
+          OUT: ${{ runner.temp }}/contention
+        run: benchmarks/contention.sh
+
+      - name: Summary
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/contention/summary.md"
+          if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: contention-macos
+          path: ${{ runner.temp }}/contention
+          if-no-files-found: ignore
