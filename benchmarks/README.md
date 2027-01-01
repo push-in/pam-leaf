@@ -44,6 +44,8 @@ Each round runs every level once, as one `run.sh` run with `ROUNDS=1`, so the ru
 
 Both scripts run on macOS with its own bash 3.2, `wrk` from Homebrew and a FrankenPHP build for macOS. macOS has no per-process CPU affinity, so nothing is pinned there: `SERVER_CPUS`, `CLIENT_CPUS` and `HOG_CPUS` are ignored, and the busy loops, the server and wrk share every core. The levels then count loops against all of the machine's cores. Memory is the RSS of the server's processes (`ps -o rss=`), because macOS has no PSS: shared pages count once per process, so it is not comparable with the Linux figures. The `.env` file records all of this, and the CPU from `sysctl`. Read the PAM-to-FrankenPHP ratio round by round rather than the req/s, all the more on a shared CI machine.
 
+The `Contention benchmark (macOS)` workflow ([`.github/workflows/contention-macos.yml`](../.github/workflows/contention-macos.yml), manual) runs `contention.sh` on a GitHub macOS arm64 runner with the pinned pam and FrankenPHP releases, and uploads the results and `summary.md` as an artifact.
+
 ## Results
 
 Run of 26 December 2026 ([raw CSV](results/20261226T155313Z.csv), [machine details and settings](results/20261226T155313Z.env)): pam 2.2.43, FrankenPHP 1.14.2 (its static build, PHP 8.6.1, Caddy 2.11.9), PHP-FPM 8.5.14, nginx 1.30.9, Leaf 5.2.0, 4 workers, 5 rounds (`ROUNDS=5`). The machine is an Intel Core i7-1255U laptop chip (12 threads, Linux 7.0) that was running other jobs: its load average was 3.7 at the start. Treat the figures as ratios on one machine, not as absolute numbers.

@@ -2,6 +2,16 @@
 
 All notable changes to PAM Leaf will be documented here.
 
+## Unreleased
+
+### Added
+
+- `benchmarks/run.sh` and `benchmarks/contention.sh` run on macOS with its
+  own bash 3.2: nothing is pinned (macOS has no per-process CPU affinity),
+  memory is the RSS of the server's processes, and the `.env` file says so.
+  A manual `Contention benchmark (macOS)` workflow runs `contention.sh` on a
+  GitHub macOS arm64 runner with pinned pam and FrankenPHP releases.
+
 ## 0.1.1 - 2026-12-30
 
 ### Added
