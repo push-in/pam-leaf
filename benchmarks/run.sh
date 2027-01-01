@@ -24,6 +24,12 @@
 # runtime (the app's /settings route: OPcache, JIT, timestamp checks, PHP
 # version), writes them to the .env file and stops if the OPcache and JIT
 # settings differ between runtimes.
+#
+# On macOS nothing is pinned, because macOS has no per-process CPU affinity:
+# SERVER_CPUS, CLIENT_CPUS and HOG_CPUS are ignored, the busy loops compete with
+# the server and wrk for every core, and memory is the RSS of the server's
+# processes (macOS has no PSS, so shared pages count once per process). The
+# .env file says so. The script runs with macOS's own bash 3.2.
 set -euo pipefail
 
 bench=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -52,6 +58,16 @@ HOG_CPUS=${HOG_CPUS:-$SERVER_CPUS}
 read -r -a routes <<< "$ROUTES"
 wrk_header=()
 [ -z "$WRK_HEADER" ] || wrk_header=(-H "$WRK_HEADER")
+# commands that run on the server's, wrk's and the busy loops' cores; macOS has no
+# CPU affinity, so there they run unpinned. ${a[@]+"${a[@]}"}: an empty array under
+# set -u on bash 3.2
+if [ "$(uname -s)" = Darwin ]; then
+    darwin=1
+    on_server=() on_client=() on_hogs=()
+else
+    darwin=
+    on_server=(taskset -c "$SERVER_CPUS") on_client=(taskset -c "$CLIENT_CPUS") on_hogs=(taskset -c "$HOG_CPUS")
+fi
 work=$(mktemp -d)
 server=
 hogs=()
@@ -77,8 +93,9 @@ stop_server() {
 # busy loops at the default priority, on the server's cores (wrk keeps its own)
 start_hogs() {
     local _
+    [ "$HOGS" -gt 0 ] || return 0  # BSD seq 1 0 counts down: 1 0
     for _ in $(seq 1 "$HOGS"); do
-        taskset -c "$HOG_CPUS" sh -c 'while :; do :; done' &
+        ${on_hogs[@]+"${on_hogs[@]}"} sh -c 'while :; do :; done' &
         hogs+=("$!")
     done
 }
@@ -93,27 +110,44 @@ trap cleanup EXIT
 # a signal (Ctrl-C, a timeout) exits through the EXIT trap too, so no server or wrk is left behind
 trap 'exit 130' INT TERM
 
-port_busy() { ss -Htln "sport = :$PORT" | grep -q .; }
+port_busy() {
+    if [ -n "$darwin" ]; then
+        lsof -nP -t -iTCP:"$PORT" -sTCP:LISTEN > /dev/null
+    else
+        ss -Htln "sport = :$PORT" | grep -q .
+    fi
+}
 
 # every process under a PID, the PID included
 tree() {
-    local pid=$1 child
+    local pid=$1 child children
     echo "$pid"
-    # shellcheck disable=SC2013 # one PID per word
-    for child in $(cat /proc/"$pid"/task/*/children 2>/dev/null); do
+    if [ -n "$darwin" ]; then
+        children=$(pgrep -P "$pid" || true)
+    else
+        children=$(cat /proc/"$pid"/task/*/children 2>/dev/null || true)
+    fi
+    for child in $children; do
         tree "$child"
     done
 }
 
-# proportional set size of whole process trees, in MiB (shared pages counted once)
-pss_mib() {
+# memory of whole process trees, in MiB: the proportional set size on Linux
+# (shared pages counted once), the resident set size on macOS
+mem_mib() {
     local pid total=0 kib
     for pid in $(for root in "$@"; do tree "$root"; done | sort -u); do
-        kib=$(awk '/^Pss:/ {print $2}' /proc/"$pid"/smaps_rollup 2>/dev/null || true)
+        if [ -n "$darwin" ]; then
+            kib=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ' || true)
+        else
+            kib=$(awk '/^Pss:/ {print $2}' /proc/"$pid"/smaps_rollup 2>/dev/null || true)
+        fi
         total=$((total + ${kib:-0}))
     done
     awk -v k="$total" 'BEGIN {printf "%.1f", k / 1024}'
 }
+mem=pss_mib
+[ -z "$darwin" ] || mem=rss_mib
 
 render() { # template output
     sed -e "s#@RUN@#$work/run#g" -e "s#@APP@#$work/app#g" -e "s#@PORT@#$PORT#g" \
@@ -125,7 +159,15 @@ wait_ready() {
         if curl -fs -o /dev/null "http://127.0.0.1:$PORT/"; then
             return 0
         fi
-        kill -0 "$server" 2>/dev/null || { echo "run.sh: the $1 server exited; log:" >&2; cat "$work/run/$1.log" >&2; exit 1; }
+        if ! kill -0 "$server" 2>/dev/null; then
+            # the server stopped just before can hold the port a moment longer: the caller retries
+            if grep -qs 'Address already in use' "$work/run/$1.log" "$work/run/$1-nginx.log"; then
+                return 2
+            fi
+            echo "run.sh: the $1 server exited; log:" >&2
+            cat "$work/run/$1.log" >&2
+            exit 1
+        fi
         sleep 0.1
     done
     echo "run.sh: the $1 server did not answer in 20 s" >&2
@@ -133,14 +175,14 @@ wait_ready() {
 }
 
 start_pam() {
-    (cd "$work/app" && exec taskset -c "$SERVER_CPUS" "$PAM_BIN" vendor/bin/pam-leaf start \
+    (cd "$work/app" && exec ${on_server[@]+"${on_server[@]}"} "$PAM_BIN" vendor/bin/pam-leaf start \
         --workers "$WORKERS" --port "$PORT") > "$work/run/pam.log" 2>&1 &
     server=$!
 }
 
 start_frankenphp() {
     render "$bench/conf/Caddyfile" "$work/run/Caddyfile"
-    (cd "$work/app" && exec taskset -c "$SERVER_CPUS" "$FRANKENPHP_BIN" run \
+    (cd "$work/app" && exec ${on_server[@]+"${on_server[@]}"} "$FRANKENPHP_BIN" run \
         --config "$work/run/Caddyfile" --adapter caddyfile) > "$work/run/frankenphp.log" 2>&1 &
     server=$!
 }
@@ -148,11 +190,11 @@ start_frankenphp() {
 start_fpm() {
     render "$bench/conf/php-fpm.conf" "$work/run/php-fpm.conf"
     render "$bench/conf/nginx.conf" "$work/run/nginx.conf"
-    taskset -c "$SERVER_CPUS" "$PHP_FPM_BIN" --nodaemonize --fpm-config "$work/run/php-fpm.conf" \
+    ${on_server[@]+"${on_server[@]}"} "$PHP_FPM_BIN" --nodaemonize --fpm-config "$work/run/php-fpm.conf" \
         -c "$bench/conf/php.ini" > "$work/run/fpm.log" 2>&1 &
     echo $! > "$work/run/fpm.pid"
     for _ in $(seq 1 100); do [ -S "$work/run/php-fpm.sock" ] && break; sleep 0.1; done
-    taskset -c "$SERVER_CPUS" "$NGINX_BIN" -c "$work/run/nginx.conf" -p "$work/run" > "$work/run/fpm-nginx.log" 2>&1 &
+    ${on_server[@]+"${on_server[@]}"} "$NGINX_BIN" -c "$work/run/nginx.conf" -p "$work/run" > "$work/run/fpm-nginx.log" 2>&1 &
     server=$!
 }
 
@@ -187,16 +229,29 @@ runtimes=(pam)
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 csv="$RESULTS/$stamp.csv"
-echo "round,runtime,route,rps,p50_ms,p99_ms,errors,pss_mib,processes" > "$csv"
+echo "round,runtime,route,rps,p50_ms,p99_ms,errors,$mem,processes" > "$csv"
 
 {
     echo "date: $(date -u +%FT%TZ)"
-    echo "cpu: $(sed -n 's/^model name\s*: //p' /proc/cpuinfo | head -1), $(nproc) threads"
-    echo "kernel: $(uname -r)"
-    echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)"
-    echo "server cpus: $SERVER_CPUS, wrk cpus: $CLIENT_CPUS"
+    if [ -n "$darwin" ]; then
+        echo "cpu: $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) threads"
+        echo "os: macOS $(sw_vers -productVersion)"
+        echo "kernel: Darwin $(uname -r)"
+        echo "load before: $(sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1, $2, $3}')"
+        echo "server cpus: not pinned, wrk cpus: not pinned (macOS has no per-process CPU affinity)"
+        echo "memory: RSS of the server's processes (macOS has no PSS)"
+    else
+        echo "cpu: $(sed -n 's/^model name\s*: //p' /proc/cpuinfo | head -1), $(nproc) threads"
+        echo "kernel: $(uname -r)"
+        echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)"
+        echo "server cpus: $SERVER_CPUS, wrk cpus: $CLIENT_CPUS"
+    fi
     echo "workers: $WORKERS, wrk: -t$THREADS -c$CONNECTIONS -d$DURATION, warmup $WARMUP, rounds $ROUNDS"
-    echo "hogs: $HOGS busy loops on cpus $HOG_CPUS while timing"
+    if [ -n "$darwin" ]; then
+        echo "hogs: $HOGS busy loops, not pinned, while timing"
+    else
+        echo "hogs: $HOGS busy loops on cpus $HOG_CPUS while timing"
+    fi
     [ -z "$WRK_HEADER" ] || echo "wrk header: $WRK_HEADER"
     echo "pam: $("$PAM_BIN" --version)"
     [ -z "$FRANKENPHP_BIN" ] || echo "frankenphp: $("$FRANKENPHP_BIN" version)"
@@ -239,8 +294,16 @@ to_ms() {
 for round in $(seq 1 "$ROUNDS"); do
     for runtime in "${runtimes[@]}"; do
         port_busy && { echo "run.sh: port $PORT is taken before $runtime starts" >&2; exit 1; }
-        "start_$runtime"
-        wait_ready "$runtime"
+        for attempt in 1 2 3; do
+            "start_$runtime"
+            ready=0
+            wait_ready "$runtime" || ready=$?
+            [ "$ready" = 2 ] || break
+            echo "run.sh: $runtime found port $PORT still in use (attempt $attempt of 3)" >&2
+            stop_server
+            sleep 2
+        done
+        [ "$ready" = 0 ] || { echo "run.sh: $runtime could not listen on port $PORT" >&2; exit 1; }
         pids=("$server")
         [ "$runtime" != fpm ] || pids+=("$(cat "$work/run/fpm.pid")")
         [ "$round" != 1 ] || record_settings "$runtime"
@@ -255,22 +318,24 @@ for round in $(seq 1 "$ROUNDS"); do
                 exit 1
             fi
             # every runtime must answer the same bytes, or the numbers compare different work
-            body="$work/bodies/$(printf '%s' "$route" | md5sum | cut -c1-16)"
+            body="$work/bodies/$(printf '%s' "$route" | cksum | cut -d' ' -f1)"
             if [ ! -f "$body" ]; then
                 cp "$work/run/body" "$body"
             elif ! cmp -s "$body" "$work/run/body"; then
                 echo "run.sh: $runtime answered $route with another body than ${runtimes[0]}: $(head -c 300 "$work/run/body")" >&2
                 exit 1
             fi
-            taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$WARMUP" "${wrk_header[@]}" "$url" > /dev/null
-            out=$(taskset -c "$CLIENT_CPUS" "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$DURATION" --latency "${wrk_header[@]}" "$url")
+            ${on_client[@]+"${on_client[@]}"} "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$WARMUP" \
+                ${wrk_header[@]+"${wrk_header[@]}"} "$url" > /dev/null
+            out=$(${on_client[@]+"${on_client[@]}"} "$WRK_BIN" -t"$THREADS" -c"$CONNECTIONS" -d"$DURATION" --latency \
+                ${wrk_header[@]+"${wrk_header[@]}"} "$url")
             rps=$(awk '/^Requests\/sec:/ {print $2}' <<< "$out")
             p50=$(to_ms "$(awk '$1 == "50%" {print $2}' <<< "$out")")
             p99=$(to_ms "$(awk '$1 == "99%" {print $2}' <<< "$out")")
             errors=$(awk '/Non-2xx|Socket errors/ {s = s $0 "; "} END {print s}' <<< "$out" | tr ',' ' ')
-            pss=$(pss_mib "${pids[@]}")
+            memory=$(mem_mib "${pids[@]}")
             procs=$(for root in "${pids[@]}"; do tree "$root"; done | sort -u | wc -l)
-            echo "$round,$runtime,\"$route\",$rps,$p50,$p99,${errors:-0},$pss,$procs" | tee -a "$csv"
+            echo "$round,$runtime,\"$route\",$rps,$p50,$p99,${errors:-0},$memory,$procs" | tee -a "$csv"
         done
         stop_hogs
         stop_server
@@ -282,16 +347,17 @@ echo "medians of $ROUNDS rounds ($csv)"
 python3 - "$csv" <<'PY'
 import csv, statistics, sys
 rows = list(csv.DictReader(open(sys.argv[1])))
+mem, kind = ("pss_mib", "PSS") if "pss_mib" in rows[0] else ("rss_mib", "RSS")
 cells = {}
 for r in rows:
     cells.setdefault((r["route"], r["runtime"]), []).append(r)
-print("| Route | Runtime | req/s (median) | req/s (min–max) | p50 ms | p99 ms | memory MiB (PSS) | processes | errors |")
+print(f"| Route | Runtime | req/s (median) | req/s (min–max) | p50 ms | p99 ms | memory MiB ({kind}) | processes | errors |")
 print("|---|---|---:|---:|---:|---:|---:|---:|---|")
 for (route, runtime), rs in cells.items():
     med = lambda k: statistics.median(float(x[k]) for x in rs)
     rps = [float(x["rps"]) for x in rs]
     errors = sorted({x["errors"] for x in rs} - {"0"})
-    print(f"| `{route}` | {runtime} | {med('rps'):,.0f} | {min(rps):,.0f}–{max(rps):,.0f} | {med('p50_ms'):.2f} | {med('p99_ms'):.2f} | {med('pss_mib'):.1f} | {rs[0]['processes']} | {'; '.join(errors) or 'none'} |")
+    print(f"| `{route}` | {runtime} | {med('rps'):,.0f} | {min(rps):,.0f}–{max(rps):,.0f} | {med('p50_ms'):.2f} | {med('p99_ms'):.2f} | {med(mem):.1f} | {rs[0]['processes']} | {'; '.join(errors) or 'none'} |")
 
 # req/s of one runtime over another's in the same round: the machine's slow
 # moments hit both sides of a ratio
