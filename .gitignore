@@ -4,3 +4,4 @@
 /composer.lock
 /vendor/
 /.pam-runtime/
+__pycache__/

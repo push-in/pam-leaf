@@ -16,6 +16,10 @@
 #   HOGS=0   CPU-bound loops pinned to SERVER_CPUS while each runtime is timed:
 #            another job competing with the server for its cores
 #   HOG_CPUS=$SERVER_CPUS   where the loops run (one core: uneven contention)
+#   JIT=on   on: OPcache with the tracing JIT and a 128 MiB buffer in every runtime,
+#            as a `pam start` worker runs; off: OPcache without the JIT in every
+#            runtime (opcache.jit=disable, no buffer), to compare with a PHP that
+#            has no JIT, such as PAM's macOS build. Not the production setup
 #
 # Rounds go runtime after runtime (A B C, A B C, ...) so that a slow moment of
 # the machine does not land on one runtime only; the tables show the median.
@@ -23,7 +27,7 @@
 # Before timing, the script reads the PHP settings of a live worker of each
 # runtime (the app's /settings route: OPcache, JIT, timestamp checks, PHP
 # version), writes them to the .env file and stops if the OPcache and JIT
-# settings differ between runtimes.
+# settings differ between runtimes or do not match JIT (settings_gate.py).
 #
 # On macOS nothing is pinned, because macOS has no per-process CPU affinity:
 # SERVER_CPUS, CLIENT_CPUS and HOG_CPUS are ignored, the busy loops compete with
@@ -54,6 +58,25 @@ ROUTES=${ROUTES:-/ /users/42?fields=name,email /posts?page=3}
 HOGS=${HOGS:-0}
 WRK_HEADER=${WRK_HEADER:-}
 HOG_CPUS=${HOG_CPUS:-$SERVER_CPUS}
+JIT=${JIT:-on}
+
+# the JIT lines of every runtime: the Caddyfile's @JIT@ and @JIT_BUFFER_SIZE@, and
+# -d options for pam and PHP-FPM (pam start turns the tracing JIT on in its workers
+# unless -d sets opcache.jit first; -d wins over PHP-FPM's php.ini)
+case $JIT in
+on)
+    jit_mode=tracing jit_buffer=128M
+    pam_ini=()
+    ;;
+off)
+    jit_mode=disable jit_buffer=0
+    pam_ini=(-d opcache.jit=disable -d opcache.jit_buffer_size=0)
+    ;;
+*)
+    echo "run.sh: JIT must be on or off, not '$JIT'" >&2
+    exit 1
+    ;;
+esac
 
 read -r -a routes <<< "$ROUTES"
 wrk_header=()
@@ -151,7 +174,8 @@ mem=pss_mib
 
 render() { # template output
     sed -e "s#@RUN@#$work/run#g" -e "s#@APP@#$work/app#g" -e "s#@PORT@#$PORT#g" \
-        -e "s#@WORKERS@#$WORKERS#g" -e "s#@NGINX_WORKERS@#$(( (WORKERS + 1) / 2 ))#g" "$1" > "$2"
+        -e "s#@WORKERS@#$WORKERS#g" -e "s#@NGINX_WORKERS@#$(( (WORKERS + 1) / 2 ))#g" \
+        -e "s#@JIT@#$jit_mode#g" -e "s#@JIT_BUFFER_SIZE@#$jit_buffer#g" "$1" > "$2"
 }
 
 wait_ready() {
@@ -175,7 +199,7 @@ wait_ready() {
 }
 
 start_pam() {
-    (cd "$work/app" && exec ${on_server[@]+"${on_server[@]}"} "$PAM_BIN" vendor/bin/pam-leaf start \
+    (cd "$work/app" && exec ${on_server[@]+"${on_server[@]}"} "$PAM_BIN" ${pam_ini[@]+"${pam_ini[@]}"} vendor/bin/pam-leaf start \
         --workers "$WORKERS" --port "$PORT") > "$work/run/pam.log" 2>&1 &
     server=$!
 }
@@ -191,7 +215,7 @@ start_fpm() {
     render "$bench/conf/php-fpm.conf" "$work/run/php-fpm.conf"
     render "$bench/conf/nginx.conf" "$work/run/nginx.conf"
     ${on_server[@]+"${on_server[@]}"} "$PHP_FPM_BIN" --nodaemonize --fpm-config "$work/run/php-fpm.conf" \
-        -c "$bench/conf/php.ini" > "$work/run/fpm.log" 2>&1 &
+        -c "$bench/conf/php.ini" ${pam_ini[@]+"${pam_ini[@]}"} > "$work/run/fpm.log" 2>&1 &
     echo $! > "$work/run/fpm.pid"
     for _ in $(seq 1 100); do [ -S "$work/run/php-fpm.sock" ] && break; sleep 0.1; done
     ${on_server[@]+"${on_server[@]}"} "$NGINX_BIN" -c "$work/run/nginx.conf" -p "$work/run" > "$work/run/fpm-nginx.log" 2>&1 &
@@ -232,6 +256,11 @@ csv="$RESULTS/$stamp.csv"
 echo "round,runtime,route,rps,p50_ms,p99_ms,errors,$mem,processes" > "$csv"
 
 {
+    if [ "$JIT" = off ]; then
+        echo "jit: off (JIT=off): OPcache without the JIT in every runtime, not the production setup"
+    else
+        echo "jit: on (tracing, 128M buffer in every runtime)"
+    fi
     echo "date: $(date -u +%FT%TZ)"
     if [ -n "$darwin" ]; then
         echo "cpu: $(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) threads"
@@ -270,16 +299,7 @@ record_settings() {
         exit 1
     }
     echo "settings $1: $(cat "$file")" >> "$RESULTS/$stamp.env"
-    python3 - "$work/settings/${runtimes[0]}.json" "$file" <<'PY' || exit 1
-import json, sys
-keys = ["opcache", "jit", "jit_on", "jit_buffer_size", "validate_timestamps", "memory_limit", "realpath_cache_size"]
-a, b = (json.load(open(f)) for f in sys.argv[1:3])
-if not b["opcache"] or not b["jit_on"]:
-    sys.exit(f"run.sh: {sys.argv[2]}: OPcache or the JIT is off: {b}")
-diff = {k: (a[k], b[k]) for k in keys if a[k] != b[k]}
-if diff:
-    sys.exit(f"run.sh: PHP settings differ from the first runtime's (first, this one): {diff}")
-PY
+    python3 "$bench/settings_gate.py" "$JIT" "$work/settings/${runtimes[0]}.json" "$file" || exit 1
 }
 
 # wrk's --latency figure, in milliseconds
@@ -343,6 +363,7 @@ for round in $(seq 1 "$ROUNDS"); do
 done
 
 echo
+[ "$JIT" = on ] || echo "JIT=off: OPcache without the JIT in every runtime, not the production setup"
 echo "medians of $ROUNDS rounds ($csv)"
 python3 - "$csv" <<'PY'
 import csv, statistics, sys

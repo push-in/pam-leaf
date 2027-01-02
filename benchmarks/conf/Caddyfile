@@ -3,14 +3,15 @@
 	auto_https off
 	frankenphp {
 		num_threads @WORKERS@
-		# the values of php.ini, which PHP-FPM gets with -c (FrankenPHP loads no php.ini here)
+		# the values of php.ini, which PHP-FPM gets with -c (FrankenPHP loads no php.ini here);
+			# run.sh fills in the JIT lines: tracing and 128M, or disable and 0 with JIT=off
 		php_ini {
 			memory_limit 128M
 			realpath_cache_size 4096K
 			opcache.enable 1
 			opcache.enable_cli 0
-			opcache.jit tracing
-			opcache.jit_buffer_size 128M
+			opcache.jit @JIT@
+			opcache.jit_buffer_size @JIT_BUFFER_SIZE@
 			opcache.validate_timestamps 0
 			display_errors 0
 			log_errors 1

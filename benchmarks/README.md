@@ -16,7 +16,7 @@ The PHP-FPM build carries only the extensions Leaf needs (20). PAM's PHP loads 5
 
 - The server runs on CPUs `0-3` and wrk on `4-5` (`taskset`), so they never share a core.
 - Each route gets 5 s of warm-up, then `wrk -t2 -c64 -d20s --latency`.
-- Before the first round, the script reads the PHP settings of a live worker of each runtime (the app's `/settings` route, not timed), writes them to the `.env` file and stops if the OPcache and JIT settings differ between runtimes or the JIT is off.
+- Before the first round, the script reads the PHP settings of a live worker of each runtime (the app's `/settings` route, not timed), writes them to the `.env` file and stops if the OPcache and JIT settings differ between runtimes or the JIT is off ([`settings_gate.py`](settings_gate.py), tested by `python3 -m unittest discover -s benchmarks`).
 - Before timing a route, the script checks that it answers `200` with `application/json`, and the same body as the other runtimes. A misrouted server answers fast too.
 - Memory is the PSS (proportional set size) of every process the server runs, read right after each route. Pages that workers share are counted once.
 - Rounds alternate the runtimes (A B C, A B C, ...) so that a busy moment of the machine does not land on one of them only. The tables show the median of the rounds (`ROUNDS`, 3 by default).
@@ -44,7 +44,11 @@ Each round runs every level once, as one `run.sh` run with `ROUNDS=1`, so the ru
 
 Both scripts run on macOS with its own bash 3.2, `wrk` from Homebrew and a FrankenPHP build for macOS. macOS has no per-process CPU affinity, so nothing is pinned there: `SERVER_CPUS`, `CLIENT_CPUS` and `HOG_CPUS` are ignored, and the busy loops, the server and wrk share every core. The levels then count loops against all of the machine's cores. Memory is the RSS of the server's processes (`ps -o rss=`), because macOS has no PSS: shared pages count once per process, so it is not comparable with the Linux figures. The `.env` file records all of this, and the CPU from `sysctl`. Read the PAM-to-FrankenPHP ratio round by round rather than the req/s, all the more on a shared CI machine.
 
-The `Contention benchmark (macOS)` workflow ([`.github/workflows/contention-macos.yml`](../.github/workflows/contention-macos.yml), manual) runs `contention.sh` on a GitHub macOS arm64 runner with the pinned pam and FrankenPHP releases, and uploads the results and `summary.md` as an artifact.
+The `Contention benchmark (macOS)` workflow ([`.github/workflows/contention-macos.yml`](../.github/workflows/contention-macos.yml), manual) runs `contention.sh` on a GitHub macOS arm64 runner with the pinned pam and FrankenPHP releases (its `jit` input sets `JIT`), and uploads the results and `summary.md` as an artifact.
+
+### Without the JIT
+
+`JIT=off` (for `run.sh` and `contention.sh`; the default is `JIT=on`) gives every runtime OPcache without the JIT: `opcache.jit=disable` and no JIT buffer, with `-d` for pam and PHP-FPM and in the Caddyfile for FrankenPHP. The settings check then requires the JIT to be off in every runtime instead of on. Use it to compare against a PHP that has no JIT, such as PAM's macOS build, with the same settings on both sides. It is not the production setup: the `.env` file, the medians and `summary.md` say `JIT=off` at the top.
 
 ## Results
 
