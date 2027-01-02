@@ -18,6 +18,11 @@ on:
         description: Routes (ROUTES, space-separated)
         default: '/'
         type: string
+      jit:
+        description: JIT in every runtime (JIT); off compares against a PHP without the JIT
+        default: 'on'
+        type: choice
+        options: ['on', 'off']
 
 permissions:
   contents: read
@@ -75,6 +80,7 @@ jobs:
           LEVELS: ${{ inputs.levels }}
           ROUNDS: ${{ inputs.rounds }}
           ROUTES: ${{ inputs.routes }}
+          JIT: ${{ inputs.jit }}
           OUT: ${{ runner.temp }}/contention
         run: benchmarks/contention.sh
 
