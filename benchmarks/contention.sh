@@ -12,6 +12,7 @@
 #   ROUNDS=5             each round runs every level once, in a rotated order
 #   ROUTES=/             routes to time (run.sh's ROUTES)
 #   OUT=benchmarks/results/contention-<UTC stamp>
+#   JIT=on               run.sh's JIT: off compares the runtimes without the JIT
 #
 # A round of one level is one run.sh run with ROUNDS=1, so the runtimes are
 # timed back to back at the same level; rotating the levels from round to round
@@ -27,6 +28,7 @@ LEVELS=${LEVELS:-0 2 3 4 8}
 ROUNDS=${ROUNDS:-5}
 export ROUTES=${ROUTES:-/}
 OUT=${OUT:-$bench/results/contention-$(date -u +%Y%m%dT%H%M%SZ)}
+export JIT=${JIT:-on}
 
 read -r -a levels <<< "$LEVELS"
 if [ "$(uname -s)" = Darwin ]; then
@@ -57,9 +59,11 @@ for round in $(seq 1 "$ROUNDS"); do
     done
 done
 
-python3 - "$OUT" "$cpus" "$where" <<'PY' | tee "$OUT/summary.md"
+python3 - "$OUT" "$cpus" "$where" "$JIT" <<'PY' | tee "$OUT/summary.md"
 import csv, os, statistics, sys
-out, cpus, where = sys.argv[1], sys.argv[2], sys.argv[3]
+out, cpus, where, jit = sys.argv[1:5]
+if jit == "off":
+    print("jit: off (JIT=off): OPcache without the JIT in every runtime, not the production setup\n")
 cores = sum(int(b) - int(a) + 1 for a, _, b in (p.partition("-") if "-" in p else (p, "", p) for p in cpus.split(",")))
 rows = []
 for run in csv.DictReader(open(os.path.join(out, "runs.csv"))):

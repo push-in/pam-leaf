@@ -60,6 +60,9 @@ jobs:
           echo "PAM_BINARY=$RUNNER_TEMP/$name/bin/pam" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/$name/bin/pam" --version
 
+      - name: Benchmark settings check
+        run: python3 -m unittest discover -s benchmarks -v
+
       - name: Validate composer.json
         run: composer validate --strict
 
